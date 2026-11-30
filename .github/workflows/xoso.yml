@@ -1,0 +1,23 @@
+# Chạy tự động trên GitHub Actions theo lịch quay (giờ UTC = giờ VN - 7). Mỗi lần chạy gọi `xoso.py due`:
+# chỉ cập nhật loại nào vừa có kỳ mới, nên chạy thừa không sao. Mỗi mốc chạy 2 lần cách 30 phút phòng kết quả lên chậm.
+name: xoso
+on:
+  schedule:
+    - cron: "20,50 6,14 * * *"    # Lotto 5/35: kỳ 13:00 và 21:00 hằng ngày
+    - cron: "20,50 11 * * *"      # 18:00: Mega 6/45 (T4,T6,CN), Max 3D (T2,T4,T6), Max 3D Pro (T3,T5,T7)
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python xoso.py due
+      - run: |
+          git config user.name "xoso-bot"; git config user.email "xoso-bot@users.noreply.github.com"
+          git add data bao_cao
+          git diff --cached --quiet || (git commit -m "cập nhật kết quả + dự đoán" && git push)

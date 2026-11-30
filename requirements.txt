@@ -1,0 +1,7 @@
+numpy
+pandas
+scikit-learn
+requests
+beautifulsoup4
+lxml
+# tuỳ chọn (có thì mô hình thêm 2 thành phần): xgboost, lightgbm
