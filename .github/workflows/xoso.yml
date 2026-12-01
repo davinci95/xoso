@@ -12,11 +12,13 @@ jobs:
   run:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with: { python-version: "3.11", cache: pip }
       - run: pip install -r requirements.txt
-      - run: python xoso.py due
+      - name: Kiểm tra kết nối vietlott.vn
+        run: curl -sS -m 20 -o /dev/null -w "vietlott.vn -> HTTP %{http_code}\n" https://vietlott.vn/vi/ || echo "KHÔNG kết nối được vietlott.vn từ GitHub"
+      - run: python -u xoso.py due
       - run: |
           git config user.name "xoso-bot"; git config user.email "xoso-bot@users.noreply.github.com"
           git add data bao_cao
