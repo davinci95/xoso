@@ -140,6 +140,9 @@ def read_jsonl(key):
     return {r["id"]: r for r in rows}
 
 
+NET_ERR = []     # cac loai tai du lieu that bai trong lan chay nay (de lenh `due` bao loi ro rang)
+
+
 def crawl_update(key):
     """Tai cac ky moi nhat tu vietlott.vn roi gop vao file jsonl. Tra ve so ky moi."""
     import requests
@@ -155,9 +158,16 @@ def crawl_update(key):
                 "PageIndex": page, **g["body"]}
         try:
             res = requests.post(f"{g['url']}?_cb={uuid.uuid4().hex}", data=json.dumps(body), headers=headers, timeout=20)
-            rows = parse(res.json().get("value", {}).get("HtmlContent", "")) if res.status_code == 200 else []
+            if res.status_code != 200:
+                raise RuntimeError(f"HTTP {res.status_code}")
+            rows = parse(res.json().get("value", {}).get("HtmlContent", ""))
         except Exception as e:
-            print(f"  ! {g['name']}: không kết nối được vietlott.vn ({type(e).__name__})")
+            NET_ERR.append(key)
+            print(f"  ! {g['name']}: lỗi tải dữ liệu từ vietlott.vn ({type(e).__name__}: {str(e)[:80]})")
+            break
+        if page == 0 and not rows:
+            NET_ERR.append(key)
+            print(f"  ! {g['name']}: vietlott.vn trả về trang không có dữ liệu (có thể bị chặn hoặc đổi giao diện)")
             break
         empty = 0 if rows else empty + 1
         if empty >= 2:
@@ -709,6 +719,8 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None):
             print(f"  ! {g['name']}: không cập nhật được dữ liệu ({type(e).__name__}: {e})")
     df = load(key)
     if only_if_new and (df.empty or int(df.id.iloc[-1]) <= before):
+        if key not in NET_ERR:
+            print(f"[{key}] {g['name']}: chưa có kỳ mới" + ("" if df.empty else f" (mới nhất #{int(df.id.iloc[-1]):05d}, {df.date.iloc[-1]:%d/%m/%Y})"))
         return False
     now, last = datetime.now(VN), df.iloc[-1]
     target = int(last.id) + 1
@@ -909,6 +921,8 @@ def main():
     if a.games == ["due"]:
         for k in GAMES:
             run_game(k, only_if_new=True)
+        if len(set(NET_ERR)) >= len(GAMES):
+            sys.exit("Lỗi: không tải được dữ liệu của loại nào (vietlott.vn chặn kết nối hoặc lỗi mạng).")
         return
     keys_ = a.games or list(GAMES)
     bad = [k for k in keys_ if k not in GAMES]
