@@ -1,11 +1,11 @@
-# Chạy tự động trên GitHub Actions theo lịch quay (giờ UTC = giờ VN - 7). Mỗi lần chạy gọi `xoso.py due`:
-# chỉ cập nhật loại nào vừa có kỳ mới, nên chạy thừa không sao. Mỗi mốc chạy 2 lần cách 30 phút phòng kết quả lên chậm.
+# GitHub Actions KHONG cao du lieu (Vietlott chan IP nuoc ngoai). Cao bang `python xoso.py crawl --push` tren dien thoai/may o Viet Nam;
+# moi lan data/ duoc day len, workflow nay chay phan tich + chon ve va commit lai thu muc bao_cao/.
 name: xoso
 on:
-  schedule:
-    - cron: "20,50 6,14 * * *"    # Lotto 5/35: kỳ 13:00 và 21:00 hằng ngày
-    - cron: "20,50 11 * * *"      # 18:00: Mega 6/45 (T4,T6,CN), Max 3D (T2,T4,T6), Max 3D Pro (T3,T5,T7)
+  push:
+    paths: ["data/**"]
   workflow_dispatch:
+concurrency: xoso
 permissions:
   contents: write
 jobs:
@@ -16,10 +16,8 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: "3.11", cache: pip }
       - run: pip install -r requirements.txt
-      - name: Kiểm tra kết nối vietlott.vn
-        run: curl -sS -m 20 -o /dev/null -w "vietlott.vn -> HTTP %{http_code}\n" https://vietlott.vn/vi/ || echo "KHÔNG kết nối được vietlott.vn từ GitHub"
-      - run: python -u xoso.py due
+      - run: python -u xoso.py sync
       - run: |
           git config user.name "xoso-bot"; git config user.email "xoso-bot@users.noreply.github.com"
-          git add data bao_cao
-          git diff --cached --quiet || (git commit -m "cập nhật kết quả + dự đoán" && git push)
+          git add bao_cao
+          git diff --cached --quiet || (git commit -m "cập nhật báo cáo + vé" && git pull --rebase && git push)
