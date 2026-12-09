@@ -4,8 +4,8 @@ XO SO RANKER - 1 file duy nhat cho 4 loai: Lotto 5/35, Mega 6/45, Max 3D, Max 3D
 PHEU LOC (sheet "Phe loc" trong bao cao): tat ca to hop -> chua tung ra -> pattern -> khoang tong -> khoang ti le cao
 (cac dac trung phu >= 80% ky that) -> cham xac suat uoc luong, loai dan moi vong 50% -> 1-2 bo cuoi (khong trung so).
 
-MOI LOAI -> 1 FILE BAO CAO (bao_cao/bao_cao_<loai>.xlsx) gom 5 sheet:
-  Tong quan | Phe loc | Thong ke | Bo loc | Kiem dinh | Ket qua cac ky | Lich su ve (ve da chon + doi chieu ket qua that)
+MOI LOAI -> 1 FILE BAO CAO (bao_cao/bao_cao_<loai>.xlsx) gom 2 sheet:
+  Phe loc (cac tang loc + ve du doan) | Lich su ve (ve da chon + doi chieu ket qua that + nguyen nhan ky that khong lot bo loc)
 
 CACH CHON VE (--mode):  co_so (mac dinh) = KIEM DINH THONG KE: chi uu tien neu du lieu cho thay lech khoi ngau nhien co y nghia
                                   (p hieu chinh Holm < 0.01) VA dung vung qua 2 nua du lieu; khong thi chon ngau nhien deu
@@ -18,6 +18,8 @@ LENH (chay trong thu muc nay):
   python xoso.py mega645         chi 1 loai (power535 | mega645 | max3d | max3d_pro), them -n SO_VE
   python xoso.py due             chi cap nhat loai nao vua co ky quay moi (dung cho Task Scheduler / cron / GitHub Actions)
   python xoso.py auto            chay nen, tu dong theo gio quay cua tung loai (xem GAMES)
+  python xoso.py crawl [--push]  CHI cao du lieu moi (dien thoai/may o Viet Nam), --push: day data/ len GitHub
+  python xoso.py sync            KHONG cao: phan tich + ve + bao cao tu data/ da co (dung cho GitHub Actions sau khi crawl --push)
 
 TUY CHON: -n SO_VE | --no-crawl (khong len mang) | --auto-sum PCT [--fit] [--center draws|pool] (tu chon khoang tong, vung loc <= PCT% so to hop; --fit: chon cac tong roi rac theo lich su)
           --sum LO1 HI1 [LO2 HI2 ...] [--outside] (tu dat 1 hoac nhieu khoang tong, chi khi chon 1 loai)
@@ -33,16 +35,20 @@ import itertools
 import json
 import math
 import re
+import subprocess
 import sys
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
-from scipy import stats
-from scipy.stats import binomtest
+try:
+    import numpy as np
+    import pandas as pd
+    from scipy import stats
+    from scipy.stats import binomtest
+except ImportError:          # che do `crawl` chi can requests + beautifulsoup4 (chay duoc tren dien thoai)
+    np = pd = stats = binomtest = None
 try:
     from sklearn.ensemble import RandomForestClassifier
 except Exception:                     # vd Windows Application Control chan DLL cua scikit-learn -> bo thanh phan RandomForest
@@ -71,23 +77,34 @@ THU = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ 
 #   auto     (neu dat so, vd 5) thay bang: vung loc toi da auto% tong so to hop, chuong trinh TU CHON khoang tong theo lich su
 #   sum      (neu muon tu dat) danh sach khoang tong [(lo,hi), ...]; None = dung recent/band hoac auto   temp  >1 random deu hon, <1 nghieng ve diem cao
 # ---------------------------------------------------------------------------
+def prize_535(h, p):
+    """Giai Lotto 5/35 theo so trung chinh (h) va so dac biet (p=1/0). Gia tri co ban (MoMo/Vietlott); Doc dac la MUC TOI THIEU,
+    cac ky 'chia giai' co the cao hon -> dien them o cot 'Dieu chinh thuong'. Dieu kien hang giai suy ra tu bang giai + ti le so nguoi trung, can doi chieu."""
+    t = {(5, 1): ("Độc đắc (≥6 tỷ)", 6_000_000_000), (5, 0): ("Giải Nhất", 10_000_000), (4, 1): ("Giải Nhì", 5_000_000),
+         (4, 0): ("Giải Ba", 500_000), (3, 1): ("Giải Tư", 100_000), (3, 0): ("Giải Năm", 30_000)}
+    if (h, p) in t:
+        return t[(h, p)]
+    return ("Khuyến khích", 10_000) if p and h <= 2 else ("-", 0)
+
+
 _AJAX = "https://vietlott.vn/ajaxpro/Vietlott.PlugIn.WebParts.{}CompareWebPart,Vietlott.PlugIn.WebParts.ashx"
 GAMES = {
-    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=1, days=range(7), times=["13:00", "21:00"],
-                     sum=None, auto=None, recent=100, band=0.5, basis="pool", range_min=13, exclude={1}, max_run=3, ld=3, dec=4, temp=100,
+    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=7, price=10000, prize=prize_535, days=range(7), times=["13:00", "21:00"],
+                     sum=None, auto=None, recent=100, band=0.75, basis="pool", range_min=13, exclude={1}, max_run=3, ld=3, dec=4, temp=100,
                      url=_AJAX.format("Game535"), body={"Key": "d0ea794f", "ArrayNumbers": [[""] * 35 for _ in range(5)]}),
     "mega645": dict(name="Mega 6/45", kind="set", k=6, n=45, power=0, tickets=2, days=[2, 4, 6], times=["18:00"],
-                    sum=None, auto=None, recent=100, band=0.5, basis="pool", range_min=20, exclude=set(), max_run=5, ld=4, dec=5, temp=1.0,
+                    sum=None, auto=None, recent=100, band=0.75, basis="pool", range_min=20, exclude=set(), max_run=5, ld=4, dec=5, temp=1.0,
                     url=_AJAX.format("Game645"), body={"Key": "8290fce2", "ArrayNumbers": [[""] * 18 for _ in range(6)]}),
-    "max3d": dict(name="Max 3D", kind="pair", tickets=2, days=[0, 2, 4], times=["18:00"], sum=None, auto=None, recent=100, band=0.5, basis="pool", temp=100,
+    "max3d": dict(name="Max 3D", kind="pair", tickets=2, days=[0, 2, 4], times=["18:00"], sum=None, auto=None, recent=100, band=0.75, basis="pool", temp=100,
                   url=_AJAX.format("GameMax3D"), body={"GameId": "5", "number01": "123", "number02": "321"}),
-    "max3d_pro": dict(name="Max 3D Pro", kind="pair", tickets=2, days=[1, 3, 5], times=["18:00"], sum=None, auto=None, recent=100, band=0.5, basis="pool", temp=100,
+    "max3d_pro": dict(name="Max 3D Pro", kind="pair", tickets=2, days=[1, 3, 5], times=["18:00"], sum=None, auto=None, recent=100, band=0.75, basis="pool", temp=100,
                       url=_AJAX.format("GameMax3DPro"), body={"GameId": "7", "number01": "123", "number02": "321"}),
 }
 for _k, _g in GAMES.items():
     _g.setdefault("power", 0)
     _g.setdefault("fit", False)
     _g.setdefault("center", "draws")
+    _g.setdefault("horizon", 1)      # so ky ke tiep can chon ve moi lan chay (mac dinh chi ky gan nhat; dat 2 cho 5/35 de chon ca 13h va 21h)
     _g.update(key=_k, outside=False, m=_g.get("k", 2), base=(_g["n"] + 1) if _g["kind"] == "set" else 1000,
               lo=1 if _g["kind"] == "set" else 0, N=_g["n"] if _g["kind"] == "set" else 1000)
 
@@ -95,10 +112,17 @@ for _k, _g in GAMES.items():
 # ---------------------------------------------------------------------------
 # 1. CAO DU LIEU (cap nhat tang dan: chi tai cac ky moi, gop vao data/<loai>.jsonl)
 # ---------------------------------------------------------------------------
-def _parse_numbers(html):
+def _soup(html):
     from bs4 import BeautifulSoup
+    try:
+        return BeautifulSoup(html, "lxml")
+    except Exception:        # may khong cai duoc lxml (vd Termux)
+        return BeautifulSoup(html, "html.parser")
+
+
+def _parse_numbers(html):
     out = []
-    for tr in BeautifulSoup(html, "lxml").select("table tr"):
+    for tr in _soup(html).select("table tr"):
         tds = tr.find_all("td")
         if len(tds) < 3:
             continue
@@ -113,9 +137,8 @@ def _parse_numbers(html):
 
 
 def _parse_digits(html):
-    from bs4 import BeautifulSoup
     out = []
-    for tr in BeautifulSoup(html, "lxml").select("table tr"):
+    for tr in _soup(html).select("table tr"):
         tds, divs = tr.find_all("td"), tr.find_all("div")
         if not tds or not divs or "Ngày: " not in divs[0].get_text():
             continue
@@ -186,6 +209,27 @@ def crawl_update(key):
             for r in sorted(merged.values(), key=lambda r: int(r["id"])):
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
     return len(merged) - len(old)
+
+
+def crawl_cmd(keys_, push):
+    """`xoso.py crawl [loai] [--push]`: chi cao du lieu moi (khong phan tich); --push: commit va day data/ len GitHub."""
+    changed = False
+    for k in keys_:
+        n = crawl_update(k)
+        rows = read_jsonl(k)
+        print(f"[{k}] {GAMES[k]['name']}: +{n} kỳ mới" + (f" (mới nhất #{max(int(i) for i in rows):05d})" if rows else ""))
+        changed = changed or n > 0
+    if len(set(NET_ERR)) >= len(keys_):
+        sys.exit("Lỗi: không tải được dữ liệu của loại nào (vietlott.vn chặn kết nối hoặc lỗi mạng).")
+    if push and changed:
+        git = lambda *c: subprocess.run(["git", *c], cwd=ROOT, capture_output=True, text=True)
+        git("pull", "--rebase", "--autostash")
+        git("add", "data")
+        r = git("commit", "-m", "cập nhật dữ liệu kết quả")
+        r = git("push") if r.returncode == 0 else r
+        print("Đã đẩy dữ liệu lên GitHub." if r.returncode == 0 else f"Lỗi git: {(r.stderr or r.stdout).strip()[:300]}")
+    elif push:
+        print("Không có kỳ mới, không cần đẩy lên GitHub.")
 
 
 def load(key):
@@ -415,7 +459,6 @@ def popularity(g):
 
 def pick_tickets(pool, w, n, g, rng, temp, rank=None):
     """Lay mau co trong so w (moi to hop) khong lap lai; temp nho -> bam sat to hop trong so cao. rank: diem tung so de xep so trong ve."""
-    n = min(n, g["N"] // g["m"])
     w = np.clip(w, 1e-12, None)
     keyv = np.log(rng.random(len(w))) / (w ** (1.0 / temp))             # Efraimidis-Spirakis (cang lon cang uu tien)
     top = min(len(w), 50000)
@@ -429,6 +472,17 @@ def pick_tickets(pool, w, n, g, rng, temp, rank=None):
             used.update(t)
             if len(tix) >= n:
                 break
+    while len(tix) < n:      # khong du ve rieng biet hoan toan (vd 7 ve x 5 so = 35 so nhung so bi loai): ve con lai chon it trung so nhat
+        ov = np.isin(pool[order], list(used)).sum(1)
+        have = {tuple(sorted(t)) for t, _ in tix}
+        for j in np.argsort(ov, kind="stable"):
+            t = [int(x) for x in pool[order[j]]]
+            if tuple(sorted(t)) not in have:
+                tix.append((sorted(t, key=lambda v: -rank[v - g["lo"]]) if (g["kind"] == "pair" and rank is not None) else t, float(w[order[j]])))
+                used.update(t)
+                break
+        else:
+            break
     return tix
 
 
@@ -564,28 +618,87 @@ def validate_filter(df, g, frac):
 # ---------------------------------------------------------------------------
 # 6. LICH SU VE + DOI CHIEU KET QUA THAT
 # ---------------------------------------------------------------------------
-HIST_COLS = ["Chạy lúc (giờ VN)", "Kỳ mục tiêu", "Hạng", "Vé", "Điểm", "Kết quả", "Kỳ thật lọt bộ lọc?"]
+HIST_COLS = ["Chạy lúc (giờ VN)", "Kỳ mục tiêu", "Giờ quay", "Hạng", "Vé", "Điểm", "Kết quả kỳ", "Kết quả", "Kỳ thật lọt bộ lọc?", "Nguyên nhân không lọt bộ lọc"]
 
 
-def settle(hist, df, g, passmap):
+PROFIT_COLS = ["Mua?", "Giải trúng", "Tiền thưởng (đ)", "Điều chỉnh thưởng (đ)", "Lãi/lỗ vé (đ)"]
+NUM_COLS = ["Tiền thưởng (đ)", "Điều chỉnh thưởng (đ)", "Lãi/lỗ vé (đ)"]
+
+
+def hist_cols(g):
+    return HIST_COLS + (PROFIT_COLS if g.get("prize") else [])
+
+
+def _num(x):
+    try:
+        return float(str(x).replace(",", ""))
+    except ValueError:
+        return 0.0
+
+
+def settle(hist, df, g, passmap, whymap, labels):
     """Dien 'Kết quả' va 'Kỳ thật lọt bộ lọc?' cho cac ve ma ky muc tieu da co ket qua that."""
     by_id = {int(r.id): r for r in df.itertuples()}
     for i, row in hist.iterrows():
         r = by_id.get(int(row["Kỳ mục tiêu"]))
         if r is None:
             continue
+        if row["Giờ quay"] in ("", "nan", "None"):
+            hist.at[i, "Giờ quay"] = labels.get(int(r.id), "")
+        hist.at[i, "Kết quả kỳ"] = ("ĐB " if g["kind"] == "pair" else "") + fmt_ticket(r.main, g, r.power if g["power"] else None)
         hist.at[i, "Kỳ thật lọt bộ lọc?"] = "Có" if passmap[int(r.id)] else "Không"
-        if row["Kết quả"] not in ("", "nan", "None"):
+        hist.at[i, "Nguyên nhân không lọt bộ lọc"] = "-" if passmap[int(r.id)] else whymap[int(r.id)]
+        if row["Vé"] == "-":              # ky khong co ve: chi cap nhat ket qua + loc
+            hist.at[i, "Kết quả"] = "-"
             continue
         nums = [int(x) for x in re.findall(r"\d+", row["Vé"])]
         power = nums.pop() if g["power"] else None
         if g["kind"] == "pair":
             hits = len(set(nums) & set(r.nums))
-            hist.at[i, "Kết quả"] = f"Trúng {hits}/2 bộ số" + (" - ĐÚNG CẶP GIẢI ĐẶC BIỆT" if set(nums) == set(r.main) else "")
+            text = f"Trúng {hits}/2 bộ số" + (" - ĐÚNG CẶP GIẢI ĐẶC BIỆT" if set(nums) == set(r.main) else "")
         else:
-            hist.at[i, "Kết quả"] = f"Trúng {len(set(nums) & set(r.main))}/{g['k']} số" + (
-                f", {'đúng' if power == r.power else 'sai'} số đặc biệt" if g["power"] else "")
+            hits = len(set(nums) & set(r.main))
+            text = f"Trúng {hits}/{g['k']} số" + (f", {'đúng' if power == r.power else 'sai'} số đặc biệt" if g["power"] else "")
+        if row["Kết quả"] in ("", "nan", "None"):
+            hist.at[i, "Kết quả"] = text
+        if g.get("prize"):                # lai/lo tung ve: thuong (tu dong + dieu chinh tay) - gia ve; ve danh dau Mua?=Khong thi bo qua
+            tier, amt = g["prize"](hits, int(power == r.power))
+            hist.at[i, "Giải trúng"], hist.at[i, "Tiền thưởng (đ)"] = tier, str(amt)
+            hist.at[i, "Lãi/lỗ vé (đ)"] = str(0 if row["Mua?"] == "Không" else int(amt + _num(row["Điều chỉnh thưởng (đ)"]) - g["price"]))
     return hist
+
+
+def pnl_tables(hist, g, dts):
+    """Sheet 'Lai lo': tong ket toan bo + 30 ngay gan nhat + bang theo ngay (chi tinh ve da co ket qua va Mua? != Khong)."""
+    t = hist[(hist["Vé"] != "-") & (hist["Mua?"] != "Không")].copy()
+    t["id"] = t["Kỳ mục tiêu"].astype(int)
+    done = t[t["Giải trúng"] != ""].copy()
+    for c in NUM_COLS:
+        done[c] = done[c].map(_num)
+    done["ngay"] = done["id"].map(lambda i: dts[i].date())
+    done["thuong"] = done["Tiền thưởng (đ)"] + done["Điều chỉnh thưởng (đ)"]
+    cut = max(done["ngay"]) - timedelta(days=29) if len(done) else None
+
+    def col(d):
+        chi, th = len(d) * g["price"], d["thuong"].sum()
+        win = d[d["Giải trúng"] != "-"]
+        out = [len(d), chi, th, th - chi, f"{th / chi:.1%}" if chi else "-", len(win)]
+        return out + [int((d["Giải trúng"] == nm).sum()) for nm in ("Độc đắc (≥6 tỷ)", "Giải Nhất", "Giải Nhì", "Giải Ba", "Giải Tư", "Giải Năm", "Khuyến khích")]
+    labels = ["Số vé đã có kết quả", "Tổng chi (đ)", "Tổng thưởng (đ)", "LÃI / LỖ (đ)", "Thưởng / chi", "Số vé trúng thưởng",
+              "  Độc đắc", "  Giải Nhất", "  Giải Nhì", "  Giải Ba", "  Giải Tư", "  Giải Năm", "  Khuyến khích"]
+    a = col(done)
+    b = col(done[done["ngay"] >= cut]) if len(done) else [0] * 13
+    summ = pd.DataFrame({"Chỉ tiêu": labels + ["Vé chờ kết quả"], "Toàn bộ thử nghiệm": a + [len(t) - len(done)], "30 ngày gần nhất": b + [""]})
+    if not len(done):
+        return [summ]
+    day = done.groupby("ngay").agg(so_ve=("id", "size"), thuong=("thuong", "sum")).reset_index()
+    day["chi"] = day["so_ve"] * g["price"]
+    day["lai"] = day["thuong"] - day["chi"]
+    day["luy_ke"] = day["lai"].cumsum()
+    day["ngay"] = day["ngay"].map(lambda d: f"{d:%d/%m/%Y}")
+    day = day[["ngay", "so_ve", "chi", "thuong", "lai", "luy_ke"]]
+    day.columns = ["Ngày", "Số vé", "Chi (đ)", "Thưởng (đ)", "Lãi/lỗ (đ)", "Lũy kế (đ)"]
+    return [summ, day]
 
 
 # ---------------------------------------------------------------------------
@@ -605,46 +718,69 @@ def next_draw(g, after):
                     return d
 
 
+def next_draws(g, after, k):
+    """k ky quay ke tiep (theo lich) sau thoi diem `after`."""
+    out = []
+    for _ in range(k):
+        after = next_draw(g, after)
+        out.append(after)
+    return out
+
+
+def draw_dts(df, g):
+    """{id ky: thoi diem quay} - gan gio theo thu tu cac ky trong cung 1 ngay (5/35: ky dau 13:00, ky sau 21:00)."""
+    out, cnt = {}, {}
+    for r in df.itertuples():
+        k = cnt.get(r.date, 0)
+        cnt[r.date] = k + 1
+        out[int(r.id)] = datetime.combine(r.date.date(), datetime.strptime(g["times"][min(k, len(g["times"]) - 1)], "%H:%M").time(), VN)
+    return out
+
+
+def _dump(writer, tabs):
+    for name, frame in tabs.items():
+        r0 = 0
+        for fr in (frame if isinstance(frame, list) else [frame]):
+            fr.to_excel(writer, sheet_name=name, index=False, startrow=r0)
+            r0 += len(fr) + 3
+        ws = writer.sheets[name]
+        for col in ws.columns:
+            ws.column_dimensions[col[0].column_letter].width = min(70, max(10, max(len(str(c.value or "")) for c in col) + 2))
+            for c in col:
+                if isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                    c.number_format = "#,##0"
+
+
 def write_report(key, tabs):
     path = REPORT / f"bao_cao_{key}.xlsx"
     REPORT.mkdir(exist_ok=True)
     try:
-        writer = pd.ExcelWriter(path, engine="openpyxl")
-    except PermissionError:
-        writer = None
-    try:
-        if writer is None:
-            raise PermissionError
-        with writer:
-            for name, frame in tabs.items():
-                frame.to_excel(writer, sheet_name=name, index=False)
-                ws = writer.sheets[name]
-                for col in ws.columns:
-                    ws.column_dimensions[col[0].column_letter].width = min(70, max(10, max(len(str(c.value or "")) for c in col) + 2))
+        with pd.ExcelWriter(path, engine="openpyxl") as w:
+            _dump(w, tabs)
     except PermissionError:
         path = path.with_name(path.stem + "_moi.xlsx")
         with pd.ExcelWriter(path, engine="openpyxl") as w:
-            for name, frame in tabs.items():
-                frame.to_excel(w, sheet_name=name, index=False)
+            _dump(w, tabs)
         print(f"  ! File báo cáo đang mở trong Excel, đã ghi sang {path.name}")
     return path
 
 
-def read_history(key):
+def read_history(key, cols=None):
+    cols = cols or HIST_COLS
     p = REPORT / f"bao_cao_{key}.xlsx"
     for cand in (p, p.with_name(p.stem + "_moi.xlsx")):
         try:
             h = pd.read_excel(cand, sheet_name="Lịch sử vé", dtype=str).fillna("")
-            return h.reindex(columns=HIST_COLS, fill_value="")
+            return h.reindex(columns=cols, fill_value="")
         except Exception:
             continue
-    return pd.DataFrame(columns=HIST_COLS)
+    return pd.DataFrame(columns=cols)
 
 
 # ---------------------------------------------------------------------------
 # 7b. PHEU LOC: chua ra -> pattern -> tong -> khoang ti le cao -> vong loai theo xac suat -> 2 bo cuoi
 # ---------------------------------------------------------------------------
-PHAM_VI, CON_LAI = 0.8, 200      # moi dac trung giu khoang gia tri phu >= 80% ky that; so bo ung vien truoc khi chon bo cuoi
+PHAM_VI, CON_LAI = 0.9, 200      # moi dac trung giu khoang gia tri phu >= 90% ky that; so bo ung vien truoc khi chon bo cuoi
 
 
 def best_window(vals, cover):
@@ -665,23 +801,23 @@ def feature_mask(x, df, g, cover=PHAM_VI):
     if g["kind"] == "set":
         h = np.array(df["main"].tolist())
         N = g["n"]
-        feats = [("số lẻ", lambda a: (a % 2).sum(1)), (f"số nhỏ (≤{N // 2})", lambda a: (a <= N // 2).sum(1)),
-                 ("khoảng trải (max−min)", lambda a: a[:, -1] - a[:, 0])]
+        feats = [("số lẻ", lambda a: (a % 2).sum(1)), ("khoảng trải (max−min)", lambda a: a[:, -1] - a[:, 0])]   # bo "so nho": chi loai <1%
         for name, f in feats:
             lo, hi = best_window(f(h), cover)
             m = (f(x) >= lo) & (f(x) <= hi)
             ok = m if ok is None else ok & m
-            notes.append((name, f"{lo}–{hi}", ok.copy()))
+            notes.append((name, f"{lo}–{hi}", ok.copy(), m))
     else:
         ds = lambda v: v // 100 + v // 10 % 10 + v % 10
         h = np.array(df["main"].tolist())
         lo, hi = best_window(ds(np.array([v for m in df.nums for v in m])), cover)
         m = (ds(x[:, 0]) >= lo) & (ds(x[:, 0]) <= hi) & (ds(x[:, 1]) >= lo) & (ds(x[:, 1]) <= hi)
         ok = m
-        notes.append(("tổng chữ số của mỗi số (cả hai số)", f"{lo}–{hi}", ok.copy()))
+        notes.append(("tổng chữ số của mỗi số (cả hai số)", f"{lo}–{hi}", ok.copy(), m))
         lo, hi = best_window(np.abs(h[:, 0] - h[:, 1]), cover)
-        ok = ok & (np.abs(x[:, 0] - x[:, 1]) >= lo) & (np.abs(x[:, 0] - x[:, 1]) <= hi)
-        notes.append(("khoảng cách |A−B| giữa hai số", f"{lo}–{hi}", ok.copy()))
+        m2 = (np.abs(x[:, 0] - x[:, 1]) >= lo) & (np.abs(x[:, 0] - x[:, 1]) <= hi)
+        ok = ok & m2
+        notes.append(("khoảng cách |A−B| giữa hai số", f"{lo}–{hi}", ok.copy(), m2))
     return ok, notes
 
 
@@ -707,7 +843,7 @@ def ticket_prob(t, g, wts, mode):
 # ---------------------------------------------------------------------------
 # 8. CHAY 1 LOAI: cap nhat -> thong ke -> loc -> ve -> bao cao
 # ---------------------------------------------------------------------------
-def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None):
+def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync=False):
     g = {**GAMES[key], "mode": "co_so", **(over or {})}
     mode = g["mode"]
     before = max((int(i) for i in read_jsonl(key)), default=0)
@@ -718,6 +854,9 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None):
         except Exception as e:
             print(f"  ! {g['name']}: không cập nhật được dữ liệu ({type(e).__name__}: {e})")
     df = load(key)
+    if sync and not df.empty and str(int(df.id.iloc[-1]) + 1) in set(read_history(key, hist_cols(g))["Kỳ mục tiêu"]):
+        print(f"[{key}] {g['name']}: báo cáo đã cập nhật đến kỳ #{int(df.id.iloc[-1]):05d}")
+        return False
     if only_if_new and (df.empty or int(df.id.iloc[-1]) <= before):
         if key not in NET_ERR:
             print(f"[{key}] {g['name']}: chưa có kỳ mới" + ("" if df.empty else f" (mới nhất #{int(df.id.iloc[-1]):05d}, {df.date.iloc[-1]:%d/%m/%Y})"))
@@ -751,8 +890,11 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None):
     fm, fnotes = feature_mask(pool, df, g)
     n_sum = len(pool)
     pool = pool[fm]
-    fd, _ = feature_mask(np.array(drawn), df, g)
+    fd, dnotes = feature_mask(np.array(drawn), df, g)
     fun_draw = float((fd & val["ok"]).mean())
+    ok_full = val["ok"] & fd           # ky that lot ca pattern + tong + khoang ti le cao
+    why_full = [", ".join(([val["why_each"][i]] if val["why_each"][i] else []) +
+                          [f"ngoài khoảng tỉ lệ cao: {nm} ({win})" for nm, win, _, ind in dnotes if not ind[i]]) for i in range(len(df))]
     bt = backtest(occ, g["k"] if g["kind"] == "set" else 2) if mode == "diem" else None
     rng = np.random.default_rng()
     btab, wts = bias_tests(df, g)
@@ -777,104 +919,94 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None):
     top = lambda ix, k: ix[np.lexsort((tie[ix], -w[ix]))[:k]]       # w giam dan, hoa -> ngau nhien
     while len(cand) > CON_LAI:
         cand, rounds = top(cand, max(CON_LAI, len(cand) // 2)), rounds + 1
-    tix = pick_tickets(pool[cand], w[cand], n_final, g, rng, temp, rank)
-    if len(tix) < n_final:           # it bo khong trung so -> mo rong danh sach ung vien
-        cand = top(np.arange(len(pool)), 5000)
-        tix = pick_tickets(pool[cand], w[cand], n_final, g, rng, temp, rank)
-    probs = [ticket_prob(t, g, wts, mode) for t, _ in tix]
     pw_ = None if wts["power"] is None or mode != "co_so" else wts["power"] ** (1 / COSO_TEMP)
-    lines = [fmt_ticket(t, g, (int(rng.choice(np.arange(1, g["power"] + 1), p=pw_ / pw_.sum())) if pw_ is not None
-                               else int(rng.integers(1, g["power"] + 1))) if g["power"] else None) for t, _ in tix]
+    rand_power = lambda: (int(rng.choice(np.arange(1, g["power"] + 1), p=pw_ / pw_.sum())) if pw_ is not None
+                          else int(rng.integers(1, g["power"] + 1))) if g["power"] else None
+    cols = hist_cols(g)
+    extra = ["Có", "", "", "", ""] if g.get("prize") else []
+    hist0 = read_history(key, cols)
+    have = set(hist0["Kỳ mục tiêu"]) if (only_if_new or sync) else set()          # che do tu dong: moi ky chi chon ve 1 lan
+    dts = draw_dts(df, g)
+    labels = {i: _fmt_dt(d) for i, d in dts.items()}
+    targets = [(int(last.id) + 1 + h, d) for h, d in enumerate(next_draws(g, dts[int(last.id)], g["horizon"]))]   # gio quay gan theo ky cuoi trong du lieu
+    new_rows, pnote, taken = [], {}, np.array([], dtype=np.int64)
+    tg = [int(x) for x in hist0["Kỳ mục tiêu"] if str(x).isdigit()]
+    known = [int(i) for i in df.id if (int(i) > max(tg) if tg else int(i) == int(last.id))][-30:]     # cac ky da quay ma chua co ve: chi cap nhat ket qua
+    stamp = f"{now:%Y-%m-%d %H:%M:%S}"
+    new_rows += [[stamp, str(i), labels[i], "-", "-", "-", "", "", "", ""] + [""] * len(extra) for i in known]
+    for tgt, dt in targets:
+        if str(tgt) in have:
+            continue
+        avail = cand[~np.isin(keys(pool[cand], g), taken)]               # cac ky khac nhau khong chon lai cung 1 bo
+        tix = pick_tickets(pool[avail], w[avail], n_final, g, rng, temp, rank)
+        if len(tix) < n_final:           # it bo khong trung so -> mo rong danh sach ung vien
+            avail = top(np.arange(len(pool))[~np.isin(keys(pool, g), taken)], 5000)
+            tix = pick_tickets(pool[avail], w[avail], n_final, g, rng, temp, rank)
+        taken = np.concatenate([taken, keys(np.array([sorted(t) for t, _ in tix]), g)])
+        for i, (t_, w_) in enumerate(tix, 1):
+            ln, pr = fmt_ticket(t_, g, rand_power()), ticket_prob(t_, g, wts, mode)
+            pnote[(tgt, ln)] = f"xác suất ước lượng 1/{1 / pr[0]:,.0f} ({pr[1]:.2f} lần mức trung bình; chỉ giải lớn nhất)" if pr else ""
+            new_rows.append([stamp, str(tgt), _fmt_dt(dt), str(i), ln, f"{w_:.3f}" if mode == "diem" else "-", "", "", "", ""] + extra)
 
-    # lich su ve: them ve moi, doi chieu ve cu voi ket qua that
-    hist = pd.concat([read_history(key), pd.DataFrame(
-        [[f"{now:%Y-%m-%d %H:%M}", str(target), str(i), s, f"{w:.3f}" if mode == "diem" else "-", "", ""] for i, (s, (_, w)) in enumerate(zip(lines, tix), 1)],
-        columns=HIST_COLS)], ignore_index=True)
-    hist = settle(hist, df, g, dict(zip(df.id, val["ok"])))
-    prev = hist[(hist["Kỳ mục tiêu"] == str(int(last.id))) & (hist["Kết quả"] != "")]
+    # lich su ve: them ve moi, doi chieu ve cu voi ket qua that + nguyen nhan ky that khong lot bo loc
+    hist = pd.concat([hist0, pd.DataFrame(new_rows, columns=cols)], ignore_index=True)
+    hist = settle(hist, df, g, dict(zip(df.id, ok_full)), dict(zip(df.id, why_full)), labels)
+    hist = hist.assign(_t=pd.to_numeric(hist["Kỳ mục tiêu"]), _r=pd.to_numeric(hist["Hạng"], errors="coerce").fillna(0)).sort_values(
+        ["_t", "Chạy lúc (giờ VN)", "_r"], kind="stable").drop(columns=["_t", "_r"])
 
-    # thong ke tung so
-    n_, idx = len(df), np.arange(g["N"])
-    gap = np.where(occ.any(0), np.argmax(occ[::-1] > 0, axis=0), n_)      # so ky ke tu lan ra gan nhat (0 = vua ra ky moi nhat)
-    occ64 = occ.astype(np.float64)
-    nfmt = (lambda v: f"{v:03d}") if g["kind"] == "pair" else (lambda v: f"{v:02d}")
-    stats = pd.DataFrame({"Số": [nfmt(int(v) + g["lo"]) for v in idx], "Số lần ra": occ.sum(0).astype(int),
-                          "Tỉ lệ ra (%)": (occ64.mean(0) * 100).round(2), "50 kỳ gần nhất": occ[-50:].sum(0).astype(int),
-                          "10 kỳ gần nhất": occ[-10:].sum(0).astype(int), "Số kỳ chưa ra": gap})
-    if mode == "diem":
-        stats["Điểm mô hình (0-1)"] = score.round(3)
-    if g["power"]:
-        pc = df["power"].value_counts().reindex(range(1, g["power"] + 1), fill_value=0)
-        pw = pd.DataFrame({"Số đặc biệt": [f"{v:02d}" for v in pc.index], "Số lần ra": pc.values,
-                           "Tỉ lệ ra (%)": (pc.values / n_ * 100).round(2)})
-
-    sums = [sum(map(int, "".join(f"{x:03d}" for x in m))) if g["kind"] == "pair" else sum(m) for m in df["main"]]
-    zone = f"{'NGOÀI ' if g['outside'] else ''}{fmt_iv(g['sum'])}" + (f"  (tự chọn {'theo lịch sử, rời rạc' if g['fit'] else 'quanh trung vị tổng của ' + ('các tổ hợp chưa ra' if g['center'] == 'pool' else 'các kỳ đã quay')}, vùng lọc tối đa {g['auto']}% tổng số tổ hợp)" if ho else "") + (f"  ({how_sum})" if how_sum else "")
-    ov = [("TỔNG QUAN", ""), ("Loại", g["name"]), ("Dữ liệu", f"{n_} kỳ, từ {df.date.min():%d/%m/%Y} đến {last.date:%d/%m/%Y}"),
-          ("Kỳ mới nhất", f"#{int(last.id):05d} ({last.date:%d/%m/%Y}): " + fmt_ticket(last.main, g, last.power if g["power"] else None)
-           if g["kind"] == "set" else f"#{int(last.id):05d} ({last.date:%d/%m/%Y}): giải ĐB " + " ".join(f"{x:03d}" for x in last.main)),
-          ("Cập nhật lúc", f"{now:%d/%m/%Y %H:%M} (+{new} kỳ mới)" if crawl else f"{now:%d/%m/%Y %H:%M} (không cào mạng)"), ("", ""),
-          ("DỰ ĐOÁN", f"cho kỳ #{target:05d} - {_fmt_dt(next_draw(g, now))}")]
-    ov += [(f"Vé {i}", s) for i, s in enumerate(lines, 1)]
     used_tests = btab[btab.iloc[:, -1].str.startswith("CÓ")]["Phép thử"].tolist()
-    how = {"co_so": ("dựa trên kiểm định thống kê: ưu tiên các bộ có xác suất ước lượng cao theo " + "; ".join(used_tests) + " (các phép thử khác không lệch có ý nghĩa nên bỏ qua)")
-           if used_tests else "KHÔNG có phép thử nào cho thấy lệch khỏi ngẫu nhiên và đứng vững qua 2 nửa dữ liệu → không có cơ sở ưu tiên số nào, chọn ngẫu nhiên đều; các vé không trùng số nào với nhau",
-           "random": "ngẫu nhiên đều trong vùng lọc (không dùng mô hình), các vé không trùng số nào với nhau",
-           "phobien": "ngẫu nhiên nhưng ưu tiên số ít người chọn (tránh ngày sinh/số may mắn; chỉ là giả định), các vé không trùng số nào với nhau",
-           "diem": "lấy mẫu ngẫu nhiên có trọng số theo điểm mô hình, các vé không trùng số nào với nhau"}[mode]
-    ov += [(f"  Xác suất ước lượng vé {i}", f"1/{1 / pr[0]:,.0f} ({pr[1]:.2f} lần mức trung bình; chỉ tính giải lớn nhất, số đặc biệt không tính)")
-           for i, pr in enumerate(probs, 1) if pr]
-    ov += [("", ""), ("Cách chọn vé", f"{how}; vùng lọc {len(pool):,} tổ hợp"),
-           ("Vé kỳ trước", "; ".join(f"{r['Vé']} → {r['Kết quả']}" for _, r in prev.iterrows()) or "(chưa có)")]
-    if bt:
-        ov += [("", ""), ("ĐÁNH GIÁ MÔ HÌNH", ""),
-               ("Backtest", f"{bt['n_test']} kỳ: trúng TB {bt['mean']:.4f}/kỳ (khoảng tin cậy 95%: {bt['lo']:.4f}–{bt['hi']:.4f}) "
-                            f"so với ngẫu nhiên {bt['random']:.4f}; p = {bt['p']:.3f}"),
-               ("Kết luận", "Không có bằng chứng mô hình tốt hơn ngẫu nhiên - đúng với bản chất xổ số. Vé chỉ là danh sách đã thu hẹp và random hoá."
-                + (" (kết quả thấp hơn ngẫu nhiên vì cách chọn này lặp lại gần như cùng một vài số qua nhiều kỳ, không phải quy luật)" if bt["hi"] < bt["random"] else "")
-                if bt["p"] >= 0.05 else "p < 0.05 nhưng đã thử nhiều cách; cần kiểm chứng thêm trên kỳ mới trước khi tin."),
-               ("Thành phần điểm", ", ".join(comps))]
-    flt = [("BỘ LỌC", ""), ("Khoảng tổng đang dùng", zone), ("Số tổ hợp", f"{total:,} → còn {len(pool):,} sau lọc ({len(pool) / total:.1%})"),
-           ("Số khoảng tổng", f"{len(g['sum'])} khoảng, {sum(b - a + 1 for a, b in g['sum'])} giá trị tổng"),
-           ("Đã trừ các bộ đã ra", f"{removed:,} bộ đã từng ra mà nằm trong vùng lọc, đã trừ khỏi vùng lọc"),
-           ("Kỳ thật lọt bộ lọc", f"{val['pass_rate']:.1%} (kỳ vọng {val['expected']:.1%}, p = {val['p']:.3f}) → "
-                                  f"{'khớp, bộ lọc không loại kỳ thật nhiều hơn ngẫu nhiên' if val['p'] >= 0.05 else ('cao hơn kỳ vọng: khoảng tổng được chọn quanh chính lịch sử này nên chưa phải bằng chứng' if val['pass_rate'] > val['expected'] else 'THẤP hơn kỳ vọng, cần xem lại bộ lọc')}"),
-           ("10 kỳ gần nhất", f"{int(val['ok'][-10:].sum())}/10 kỳ lọt bộ lọc (kỳ vọng ~{10 * val['pass_rate']:.1f}/10; xem chi tiết ở sheet 'Kết quả các kỳ')"),
-           ("Kỳ mới nhất", "LỌT bộ lọc → đã trừ khỏi vùng lọc, vé kỳ tới sẽ không chọn lại bộ này" if val["latest_ok"]
-                           else "NGOÀI bộ lọc (" + ", ".join(val["latest_why"]) + ") → không nằm trong vùng lọc nên không cần trừ"), ("", ""),
-           *([("Kiểm tra ngoài mẫu", f"chọn khoảng trên 70% kỳ cũ, thử trên {ho[3]} kỳ mới nhất: lọt {ho[1]:.1%} (ngẫu nhiên kỳ vọng {ho[2]:.1%}; "
-                                    f"trên dữ liệu cũ lọt {ho[0]:.1%}) → " + (
-                                        "không có bằng chứng hơn ngẫu nhiên: chọn khoảng tối ưu theo lịch sử không giúp đoán kỳ sau"
-                                        if binomtest(ho[4], ho[3], ho[2], alternative="greater").pvalue >= 0.05 else "cao hơn ngẫu nhiên, cần kiểm chứng thêm"))] if ho else []),
-           ("", ""), ("Lý do loại (% kỳ thật)", "")] + [(k, f"{v:.1%}") for k, v in sorted(val["by_reason"].items(), key=lambda kv: -kv[1])]
-    res = pd.DataFrame({"Kỳ": [f"#{i:05d}" for i in df.id], "Ngày": df.date.dt.strftime("%d/%m/%Y"),
-                        ("Giải Đặc biệt" if g["kind"] == "pair" else "Kết quả"): [fmt_ticket(m, g, p if g["power"] else None) for m, p in zip(df.main, df.power)],
-                        "Tổng": sums, "Lọt bộ lọc?": np.where(val["ok"], "Có", "Không"), "Lý do bị loại": val["why_each"]}
-                       ).iloc[::-1]
+    how = {"co_so": ("dựa trên kiểm định thống kê: ưu tiên các bộ có xác suất ước lượng cao theo " + "; ".join(used_tests))
+           if used_tests else "KHÔNG có phép thử nào lệch khỏi ngẫu nhiên có ý nghĩa và đứng vững → không có cơ sở ưu tiên số nào, chọn ngẫu nhiên đều",
+           "random": "ngẫu nhiên đều trong vùng lọc (không dùng mô hình)",
+           "phobien": "ngẫu nhiên nhưng ưu tiên số ít người chọn (tránh ngày sinh/số may mắn; chỉ là giả định)",
+           "diem": "lấy mẫu ngẫu nhiên có trọng số theo điểm mô hình"}[mode]
+    band_note = (f"tự chọn, vùng lọc tối đa {g['auto']}% tổng số tổ hợp" if ho else how_sum or "đặt tay (--sum)")
     prev_n, rows_f = n_all, []
+
     def step(name, n, note=""):
         nonlocal prev_n
         rows_f.append([name, f"{n:,}", f"{n / prev_n:.1%}", f"{n / n_all:.2%}", note])
         prev_n = n
+    rows_f.append(["Loại / dữ liệu", g["name"], "", "", f"{len(df)} kỳ, mới nhất #{int(last.id):05d} ({last.date:%d/%m/%Y}); cập nhật {now:%d/%m/%Y %H:%M}"])
+    for r_ in df.iloc[-len(g["times"]):].itertuples():       # cac ky gan nhat (5/35: ca ky 13h va 21h cua ngay cuoi)
+        rows_f.append([f"Kết quả #{int(r_.id):05d}", ("giải ĐB " if g["kind"] == "pair" else "") + fmt_ticket(r_.main, g, r_.power if g["power"] else None),
+                       "", "", labels[int(r_.id)]])
     rows_f.append(["1. Tất cả tổ hợp", f"{n_all:,}", "", "100%", ""])
     step("2. Chưa từng ra", n_new, "trừ các bộ đã là kết quả của một kỳ (cặp giải Đặc biệt với Max 3D)")
-    step("3. Qua bộ lọc pattern", n_pat, "xem sheet Bộ lọc (các tiêu chí pattern)")
-    step(f"4. Khoảng tổng {fmt_iv(g['sum'])}", n_sum, "khoảng tổng tự chọn / đặt tay")
-    for i, (nm, win, mk) in enumerate(fnotes):
-        step(f"5.{i + 1} Khoảng tỉ lệ cao: {nm} trong {win}", int(mk.sum()),
-             f"giữ các giá trị phủ ≥{PHAM_VI:.0%} số kỳ thật")
+    step("3. Qua bộ lọc pattern", n_pat, "loại: " + ", ".join(reasons(np.array(drawn[:1]), g, False)))
+    step(f"4. Khoảng tổng {'NGOÀI ' if g['outside'] else ''}{fmt_iv(g['sum'])}", n_sum, band_note)
+    for i, (nm, win, mk, _) in enumerate(fnotes):
+        step(f"5.{i + 1} Khoảng tỉ lệ cao: {nm} trong {win}", int(mk.sum()), f"giữ các giá trị phủ ≥{PHAM_VI:.0%} số kỳ thật")
     step(f"6. Chấm xác suất ước lượng, {rounds} vòng loại (mỗi vòng giữ 50% bộ cao nhất)", len(cand),
-         "xác suất lấy từ kiểm định (mục Kiểm định); nếu không có lệch có ý nghĩa thì các bộ bằng nhau và vòng loại là ngẫu nhiên")
-    step(f"7. {len(tix)} bộ cuối (không trùng số nào với nhau)", len(tix), "")
-    rows_f.append(["", "", "", "", ""])
-    rows_f.append(["Kỳ thật lọt tầng 3-5", f"{fun_draw:.1%}", "", "", f"so với {len(pool) / n_all:.1%} tổ hợp còn lại sau tầng 5 (≈ bằng nhau = phễu không bắt kỳ thật tốt hơn ngẫu nhiên)"])
+         "nếu không có lệch có ý nghĩa thì các bộ bằng nhau và vòng loại là ngẫu nhiên")
+    step(f"7. {n_final} bộ cuối cho mỗi kỳ", n_final, "các vé không trùng số nào với nhau khi có thể; nếu không đủ thì vé cuối chọn ít trùng số nhất")
+    rows_f += [["", "", "", "", ""], ["Kỳ thật lọt tầng 3-5", f"{fun_draw:.1%}", "", "",
+                                       f"so với {len(pool) / n_all:.1%} tổ hợp còn lại sau tầng 5 (≈ bằng nhau = phễu không bắt kỳ thật tốt hơn ngẫu nhiên)"],
+               ["", "", "", "", ""]]
+    for tgt, dt in targets:
+        sub = hist[hist["Kỳ mục tiêu"] == str(tgt)]
+        if sub.empty:
+            continue
+        sub = sub[sub["Chạy lúc (giờ VN)"] == sub["Chạy lúc (giờ VN)"].max()]
+        rows_f.append(["DỰ ĐOÁN", f"kỳ #{tgt:05d}", "", "", _fmt_dt(dt) + (" - ĐÃ QUÁ GIỜ QUAY: dữ liệu có thể chưa cập nhật" if dt < now else "")])
+        rows_f += [[f"Vé {r_['Hạng']}", r_["Vé"], "", "", pnote.get((tgt, r_["Vé"]), "")] for _, r_ in sub.iterrows()]
+    rows_f += [["Cách chọn vé", how, "", "", ""]]
+    if bt:
+        rows_f += [["Backtest", f"{bt['mean']:.4f} bộ trúng/kỳ", "", "", f"{bt['n_test']} kỳ, ngẫu nhiên {bt['random']:.4f}, p = {bt['p']:.3f}"]]
     funnel = pd.DataFrame(rows_f, columns=["Tầng", "Còn lại", "% so với tầng trước", "% so với tổng", "Ghi chú"])
-    tabs = {"Tổng quan": pd.DataFrame(ov, columns=["Mục", "Nội dung"]), "Phễu lọc": funnel, "Thống kê": stats}
-    if g["power"]:
-        tabs["Số đặc biệt"] = pw
-    tabs |= {"Bộ lọc": pd.DataFrame(flt, columns=["Mục", "Giá trị"]), "Kiểm định": btab, "Kết quả các kỳ": res, "Lịch sử vé": hist}
+    for c in (NUM_COLS if g.get("prize") else []):
+        hist[c] = pd.to_numeric(hist[c], errors="coerce")
+    tabs = {"Phễu lọc": funnel, "Lịch sử vé": hist}
+    if g.get("prize"):
+        tabs["Lãi lỗ"] = pnl_tables(hist.assign(**{c: hist[c].fillna("") for c in NUM_COLS}), g, dts)
     path = write_report(key, tabs)
-    print(f"[{key}] {g['name']}: kỳ #{int(last.id):05d} → vé cho kỳ #{target:05d}: " + " | ".join(lines) + f"  ({path.name})")
+    byt = {}
+    for r_ in new_rows:
+        if r_[4] != "-":
+            byt.setdefault(int(r_[1]), []).append(r_[4])
+    for i in known:
+        print(f"[{key}] kỳ #{i:05d} ({labels[i]}): " + ("LỌT bộ lọc" if ok_full[df.index[df.id == i][0]] else "NGOÀI bộ lọc - " + why_full[df.index[df.id == i][0]]))
+    print(f"[{key}] {g['name']}: kỳ #{int(last.id):05d} → " + (" ‖ ".join(f"vé kỳ #{t:05d}: " + " | ".join(v) for t, v in byt.items()) or "đã có vé cho các kỳ tới") + f"  ({path.name})")
     return True
 
 
@@ -906,18 +1038,28 @@ def main():
     ap.add_argument("games", nargs="*", help=f"{' | '.join(GAMES)} | due | auto (mặc định: tất cả)")
     ap.add_argument("-n", "--tickets", type=int, help="số vé mỗi lần chạy")
     ap.add_argument("--mode", choices=["co_so", "random", "phobien", "diem"], default="co_so", help="cách chọn vé (xem đầu file)")
+    ap.add_argument("--push", action="store_true", help="kèm lệnh crawl: commit và đẩy data/ lên GitHub")
     ap.add_argument("--no-crawl", action="store_true", help="không tải dữ liệu mới từ vietlott.vn")
     ap.add_argument("--sum", nargs="+", type=int, metavar="N", help="tự đặt 1 hoặc nhiều khoảng tổng: LO1 HI1 [LO2 HI2 ...] (chỉ khi chọn 1 loại)")
     ap.add_argument("--auto-sum", type=float, metavar="PCT", help="tự chọn các khoảng tổng tối ưu, vùng lọc tối đa PCT%% tổng số tổ hợp")
     ap.add_argument("--center", choices=["draws", "pool"], help="tâm khoảng tổng: draws = trung vị các kỳ đã quay (mặc định), pool = trung vị các tổ hợp chưa ra")
     ap.add_argument("--basis", choices=["pool", "draws"], help="cơ sở tính dải: pool = các bộ chưa từng ra (mặc định), draws = N kỳ gần nhất (--recent)")
     ap.add_argument("--recent", type=int, metavar="N", help="khoảng tổng = trung bình ± BAND×SD của tổng trong N kỳ gần nhất (mặc định 100)")
-    ap.add_argument("--band", type=float, metavar="Z", help="hệ số độ lệch chuẩn cho --recent (mặc định 0.5)")
+    ap.add_argument("--band", type=float, metavar="Z", help="hệ số độ lệch chuẩn cho khoảng tổng (mặc định 0.75)")
     ap.add_argument("--fit", action="store_true", help="kèm --auto-sum: chọn các tổng rời rạc theo lịch sử (dễ học vẹt, xem mục Kiểm tra ngoài mẫu)")
     ap.add_argument("--outside", action="store_true", help="chỉ giữ tổ hợp có tổng NGOÀI các khoảng của --sum")
     a = ap.parse_args()
     if a.games == ["auto"]:
         return auto()
+    if a.games and a.games[0] == "crawl":
+        ks = a.games[1:] or list(GAMES)
+        if [k for k in ks if k not in GAMES]:
+            sys.exit(f"Lỗi: loại không hợp lệ {[k for k in ks if k not in GAMES]}")
+        return crawl_cmd(ks, a.push)
+    if a.games == ["sync"]:
+        for k in GAMES:
+            run_game(k, crawl=False, sync=True)
+        return
     if a.games == ["due"]:
         for k in GAMES:
             run_game(k, only_if_new=True)
