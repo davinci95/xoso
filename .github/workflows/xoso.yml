@@ -14,8 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
-        with: { python-version: "3.11", cache: pip }
-      - run: pip install -r requirements.txt
+        with: { python-version: "3.11" }
+      - run: pip install numpy pandas scipy openpyxl
       - run: python -u xoso.py sync
       - run: |
           git config user.name "xoso-bot"; git config user.email "xoso-bot@users.noreply.github.com"
