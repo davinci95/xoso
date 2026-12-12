@@ -1080,7 +1080,7 @@ def main():
     ap.add_argument("--center", choices=["draws", "pool"], help="tâm khoảng tổng: draws = trung vị các kỳ đã quay (mặc định), pool = trung vị các tổ hợp chưa ra")
     ap.add_argument("--basis", choices=["pool", "draws"], help="cơ sở tính dải: pool = các bộ chưa từng ra (mặc định), draws = N kỳ gần nhất (--recent)")
     ap.add_argument("--recent", type=int, metavar="N", help="khoảng tổng = trung bình ± BAND×SD của tổng trong N kỳ gần nhất (mặc định 100)")
-    ap.add_argument("--band", type=float, metavar="Z", help="hệ số độ lệch chuẩn cho khoảng tổng (mặc định theo từng loại, phễu giữ ~50%)")
+    ap.add_argument("--band", type=float, metavar="Z", help="hệ số độ lệch chuẩn cho khoảng tổng (mặc định theo từng loại, phễu giữ ~50%%)")
     ap.add_argument("--fit", action="store_true", help="kèm --auto-sum: chọn các tổng rời rạc theo lịch sử (dễ học vẹt, xem mục Kiểm tra ngoài mẫu)")
     ap.add_argument("--outside", action="store_true", help="chỉ giữ tổ hợp có tổng NGOÀI các khoảng của --sum")
     a = ap.parse_args()
