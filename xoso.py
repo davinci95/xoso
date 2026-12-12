@@ -373,6 +373,217 @@ def reasons(c, g, with_sum=True):
     else:
         df_ = np.diff(c, axis=1)
         run = best = np.ones(len(c), dtype=np.int8)
+        for i in range(1, g["k"]   try:
+            d = tds[0].text.strip().split("/")
+            nums = [int(s.text.strip()) for s in tds[2].find_all("span") if s.text.strip().isdigit()]
+            if nums:
+                out.append({"id": tds[1].text.strip().zfill(5), "date": f"{d[2]}-{d[1]}-{d[0]}", "result": nums})
+        except Exception:
+            continue
+    return out
+
+
+def _parse_digits(html):
+    out = []
+    for tr in _soup(html).select("table tr"):
+        tds, divs = tr.find_all("td"), tr.find_all("div")
+        if not tds or not divs or "Ngày: " not in divs[0].get_text():
+            continue
+        d = divs[0].get_text().split("Ngày: ")[1].strip().split("/")
+        a = tds[0].find_all("a")
+        box = tr.find("div", class_="tong_day_so_ket_qua")
+        if not a or not box:
+            continue
+        sp = [s.get_text().strip() for s in box.find_all("span", class_="bong_tron") if s.get_text().strip()]
+        c = ["".join(sp[i:i + 3]) for i in range(0, len(sp), 3)]
+        if len(c) >= 20:
+            res = {"Giải Đặc biệt": c[0:2], "Giải Nhất": c[2:6], "Giải Nhì": c[6:12], "Giải ba": c[12:20]}
+            out.append({"id": a[0].text.strip().zfill(5), "date": f"{d[2]}-{d[1]}-{d[0]}", "result": res})
+    return out
+
+
+def read_jsonl(key):
+    p = DATA / f"{key}.jsonl"
+    if not p.exists():
+        return {}
+    rows = (json.loads(x) for x in p.open(encoding="utf-8") if x.strip())
+    return {r["id"]: r for r in rows}
+
+
+NET_ERR = []     # cac loai tai du lieu that bai trong lan chay nay (de lenh `due` bao loi ro rang)
+
+
+def crawl_update(key):
+    """Tai cac ky moi nhat tu vietlott.vn roi gop vao file jsonl. Tra ve so ky moi."""
+    import requests
+    g, old = GAMES[key], read_jsonl(key)
+    parse = _parse_numbers if g["kind"] == "set" else _parse_digits
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0 Safari/537.36",
+               "Content-Type": "text/plain; charset=utf-8", "X-AjaxPro-Method": "ServerSideDrawResult",
+               "X-Requested-With": "XMLHttpRequest", "Origin": "https://vietlott.vn"}
+    new, page, known_streak, empty = {}, 0, 0, 0
+    while True:
+        body = {"CheckMulti": False if g["kind"] == "set" else 0, "GameDrawId": "",
+                "ORenderInfo": {"SiteAlias": "main.vi", "SiteId": "main.frontend.vi", "SiteLang": "vi"},
+                "PageIndex": page, **g["body"]}
+        try:
+            res = requests.post(f"{g['url']}?_cb={uuid.uuid4().hex}", data=json.dumps(body), headers=headers, timeout=20)
+            if res.status_code != 200:
+                raise RuntimeError(f"HTTP {res.status_code}")
+            rows = parse(res.json().get("value", {}).get("HtmlContent", ""))
+        except Exception as e:
+            NET_ERR.append(key)
+            print(f"  ! {g['name']}: lỗi tải dữ liệu từ vietlott.vn ({type(e).__name__}: {str(e)[:80]})")
+            break
+        if page == 0 and not rows:
+            NET_ERR.append(key)
+            print(f"  ! {g['name']}: vietlott.vn trả về trang không có dữ liệu (có thể bị chặn hoặc đổi giao diện)")
+            break
+        empty = 0 if rows else empty + 1
+        if empty >= 2:
+            break
+        fresh = [r for r in rows if r["id"] not in old]
+        new.update({r["id"]: r for r in rows})
+        known_streak = 0 if fresh else known_streak + 1
+        if old and known_streak >= 2:      # 2 trang lien tiep khong co ky moi -> dung (chi cap nhat)
+            break
+        page += 1
+        time.sleep(0.2)
+    merged = {**old, **new}
+    if len(merged) > len(old):
+        DATA.mkdir(exist_ok=True)
+        with (DATA / f"{key}.jsonl").open("w", encoding="utf-8") as f:
+            for r in sorted(merged.values(), key=lambda r: int(r["id"])):
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    return len(merged) - len(old)
+
+
+def crawl_cmd(keys_, push):
+    """`xoso.py crawl [loai] [--push]`: chi cao du lieu moi (khong phan tich); --push: commit va day data/ len GitHub."""
+    changed = False
+    for k in keys_:
+        n = crawl_update(k)
+        rows = read_jsonl(k)
+        print(f"[{k}] {GAMES[k]['name']}: +{n} kỳ mới" + (f" (mới nhất #{max(int(i) for i in rows):05d})" if rows else ""))
+        changed = changed or n > 0
+    if len(set(NET_ERR)) >= len(keys_):
+        sys.exit("Lỗi: không tải được dữ liệu của loại nào (vietlott.vn chặn kết nối hoặc lỗi mạng).")
+    if push and changed:
+        git = lambda *c: subprocess.run(["git", *c], cwd=ROOT, capture_output=True, text=True)
+        git("pull", "--rebase", "--autostash")
+        git("add", "data")
+        r = git("commit", "-m", "cập nhật dữ liệu kết quả")
+        r = git("push") if r.returncode == 0 else r
+        print("Đã đẩy dữ liệu lên GitHub." if r.returncode == 0 else f"Lỗi git: {(r.stderr or r.stdout).strip()[:300]}")
+    elif push:
+        print("Không có kỳ mới, không cần đẩy lên GitHub.")
+
+
+def load(key):
+    """Doc data/<loai>.jsonl -> DataFrame: id, date, main (bo so chinh / cap Giai DB), nums (moi so ra trong ky), power."""
+    g, rows = GAMES[key], sorted(read_jsonl(key).values(), key=lambda r: int(r["id"]))
+    if g["kind"] == "pair":
+        tiers = [list(r["result"].values()) for r in rows]
+        main = [sorted(int(x) for x in t[0]) for t in tiers]
+        nums, power = [[int(x) for tier in t for x in tier] for t in tiers], [None] * len(rows)
+    else:
+        main = [sorted(r["result"][:g["k"]]) for r in rows]
+        nums, power = main, [r["result"][g["k"]] if g["power"] else None for r in rows]
+    return pd.DataFrame({"id": [int(r["id"]) for r in rows], "date": pd.to_datetime([r["date"] for r in rows]),
+                         "main": main, "nums": nums, "power": power})
+
+
+def occurrence_matrix(df, g):
+    occ = np.zeros((len(df), g["N"]), dtype=np.float32)
+    for i, nums in enumerate(df["nums"]):
+        occ[i, np.array(nums) - g["lo"]] = 1
+    return occ
+
+
+# ---------------------------------------------------------------------------
+# 2. CHAM DIEM TUNG SO (thong ke + RandomForest + XGBoost + LightGBM + Markov + Bayesian)
+# ---------------------------------------------------------------------------
+def _norm(x):
+    return (x - x.min()) / (np.ptp(x) + 1e-9)
+
+
+def _features(occ):
+    """4 dac trung tai ky i (da gom ky i): tan suat toan bo / 30 / 10 ky + so ky chua ra. Hinh (n, N, 4)."""
+    n = len(occ)
+    c = np.vstack([np.zeros((1, occ.shape[1])), occ.cumsum(0)])
+    i = np.arange(1, n + 1)
+    freq = lambda w: (c[i] - c[np.maximum(0, i - w)]) / np.minimum(i, w)[:, None]
+    gap, last = np.zeros(occ.shape), np.full(occ.shape[1], -1)
+    for t in range(n):
+        last[occ[t] == 1] = t
+        gap[t] = (t - last) / n
+    return np.stack([freq(n), freq(30), freq(10), gap], axis=2).astype(np.float32)
+
+
+def _ml(X, occ, factory):
+    lo = max(0, len(occ) - 1 - TRAIN_DRAWS)
+    clf = factory().fit(X[lo:-1].reshape(-1, 4), occ[lo + 1:].ravel())   # 1 model chung cho moi so
+    return _norm(clf.predict_proba(X[-1])[:, 1])
+
+
+def score_numbers(occ):
+    """Diem 0-1 cho tung so (so cang cao = mo hinh cang 'ua'). Tra ve (diem, ten cac thanh phan)."""
+    X, p = _features(occ), float(occ.mean())
+    trans = occ[:-1].T @ occ[1:]
+    trans = trans / np.maximum(trans.sum(1, keepdims=True), 1)
+    comps = {"Thống kê": _norm(0.30 * X[-1, :, 0] + 0.35 * X[-1, :, 1] + 0.15 * X[-1, :, 2] + 0.20 * X[-1, :, 3]),
+             "Markov": _norm(trans[occ[-1] == 1].mean(0)),
+             "Bayesian": _norm((1 + occ.sum(0)) / (1 + (1 / p - 1) + len(occ))),
+             }
+    models = {"RandomForest": RandomForestClassifier and (lambda: RandomForestClassifier(
+                  n_estimators=100, max_depth=6, min_samples_leaf=50, n_jobs=-1, random_state=42)),
+              "XGBoost": XGBClassifier and (lambda: XGBClassifier(n_estimators=100, max_depth=3, verbosity=0, random_state=42)),
+              "LightGBM": LGBMClassifier and (lambda: LGBMClassifier(
+                  n_estimators=100, max_depth=3, min_child_samples=50, verbose=-1, random_state=42))}
+    for name, factory in models.items():
+        if factory:
+            try:
+                comps[name] = _ml(X, occ, factory)
+            except Exception:      # thieu thu vien phu thuoc (vd xgboost can scikit-learn) hoac bi Windows chan -> bo thanh phan nay
+                pass
+    return _norm(sum(comps.values()) / len(comps)), list(comps)
+
+
+# ---------------------------------------------------------------------------
+# 3. BO LOC (vector hoa): ly do loai cua tung to hop -> pool ung vien
+# ---------------------------------------------------------------------------
+_POOL_CACHE = {}
+
+
+def all_combos(g):
+    if g["key"] not in _POOL_CACHE:
+        if g["kind"] == "pair":
+            _POOL_CACHE[g["key"]] = np.stack(np.triu_indices(1000, 1), axis=1).astype(np.int16)
+        else:
+            it = itertools.chain.from_iterable(itertools.combinations(range(1, g["n"] + 1), g["k"]))
+            _POOL_CACHE[g["key"]] = np.fromiter(it, dtype=np.uint8, count=math.comb(g["n"], g["k"]) * g["k"]).reshape(-1, g["k"])
+    return _POOL_CACHE[g["key"]]
+
+
+def _max_group(x, groups):
+    return np.max([(x == v).sum(1) for v in range(groups)], axis=0)
+
+
+def reasons(c, g, with_sum=True):
+    """{ten ly do: mang bool} - to hop bi loai neu BAT KY ly do nao dung. Dung chung cho pool va kiem dinh ky that."""
+    c = c.astype(np.int16)
+    if g["kind"] == "pair":
+        d = np.stack([c // 100, c // 10 % 10, c % 10], axis=2)            # (M, 2, 3) chu so
+        a, b = d[:, 0], d[:, 1]
+        step = np.diff(d, axis=2)
+        tot = d.sum(axis=(1, 2))
+        r = {"số lặp 3 chữ số": ((d[:, :, 0] == d[:, :, 1]) & (d[:, :, 1] == d[:, :, 2])).any(1),
+             "số liền tiếp (123/321)": ((step == 1).all(2) | (step == -1).all(2)).any(1),
+             "hai số đối xứng (123 & 321)": (a[:, ::-1] == b).all(1),
+             "hai số trùng ≥2 vị trí": (a == b).sum(1) >= 2}
+    else:
+        df_ = np.diff(c, axis=1)
+        run = best = np.ones(len(c), dtype=np.int8)
         for i in range(1, g["k"]iteId": "main.frontend.vi", "SiteLang": "vi"},
                 "PageIndex": page, **g["body"]}
         try:
