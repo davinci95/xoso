@@ -2,10 +2,11 @@
 XO SO RANKER - 1 file duy nhat cho 4 loai: Lotto 5/35, Mega 6/45, Max 3D, Max 3D Pro.
 
 PHEU LOC (sheet "Phe loc" trong bao cao): tat ca to hop -> chua tung ra -> pattern -> khoang tong -> khoang ti le cao
-(cac dac trung phu >= 80% ky that) -> cham xac suat uoc luong, loai dan moi vong 50% -> 1-2 bo cuoi (khong trung so).
+(cac dac trung phu >= 95% ky that) -> cham xac suat uoc luong, loai dan moi vong 50% (chi khi co lech) -> ve cuoi (khong trung so).
+Band cua tung loai duoc chinh de ca pheu giu ~50% to hop; thu hep them KHONG tang xac suat trung.
 
-MOI LOAI -> 1 FILE BAO CAO (bao_cao/bao_cao_<loai>.xlsx) gom 2 sheet:
-  Phe loc (cac tang loc + ve du doan) | Lich su ve (ve da chon + doi chieu ket qua that + nguyen nhan ky that khong lot bo loc)
+MOI LOAI -> 1 FILE BAO CAO (bao_cao/bao_cao_<loai>.xlsx) gom 3 sheet (Lai lo: 5/35 mac dinh 7 ve, cac loai khac 2 ve):
+  Phe loc (cac tang loc + ve du doan) | Lich su ve (ve da chon + doi chieu ket qua that + nguyen nhan ky that khong lot bo loc) | Lai lo
 
 CACH CHON VE (--mode):  co_so (mac dinh) = KIEM DINH THONG KE: chi uu tien neu du lieu cho thay lech khoi ngau nhien co y nghia
                                   (p hieu chinh Holm < 0.01) VA dung vung qua 2 nua du lieu; khong thi chon ngau nhien deu
@@ -77,31 +78,66 @@ THU = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ 
 #   auto     (neu dat so, vd 5) thay bang: vung loc toi da auto% tong so to hop, chuong trinh TU CHON khoang tong theo lich su
 #   sum      (neu muon tu dat) danh sach khoang tong [(lo,hi), ...]; None = dung recent/band hoac auto   temp  >1 random deu hon, <1 nghieng ve diem cao
 # ---------------------------------------------------------------------------
-def prize_535(h, p):
-    """Giai Lotto 5/35 theo so trung chinh (h) va so dac biet (p=1/0). Gia tri co ban (MoMo/Vietlott); Doc dac la MUC TOI THIEU,
-    cac ky 'chia giai' co the cao hon -> dien them o cot 'Dieu chinh thuong'. Dieu kien hang giai suy ra tu bang giai + ti le so nguoi trung, can doi chieu."""
-    t = {(5, 1): ("Độc đắc (≥6 tỷ)", 6_000_000_000), (5, 0): ("Giải Nhất", 10_000_000), (4, 1): ("Giải Nhì", 5_000_000),
-         (4, 0): ("Giải Ba", 500_000), (3, 1): ("Giải Tư", 100_000), (3, 0): ("Giải Năm", 30_000)}
-    if (h, p) in t:
-        return t[(h, p)]
-    return ("Khuyến khích", 10_000) if p and h <= 2 else ("-", 0)
+# prize(ve, so_dac_biet, ky_that) -> (hang giai cao nhat, tong tien). Gia tri cho 1 ve 10.000d, TRUOC thue TNCN.
+# Doc dac / Jackpot la MUC TOI THIEU -> phan cao hon (hoac chia giai) dien o cot 'Dieu chinh thuong'.
+TIERS_535 = ["Độc đắc (≥6 tỷ)", "Giải Nhất", "Giải Nhì", "Giải Ba", "Giải Tư", "Giải Năm", "Khuyến khích"]
+TIERS_645 = ["Jackpot (≥12 tỷ)", "Giải Nhất", "Giải Nhì", "Giải Ba"]
+TIERS_3D = ["Đặc biệt", "Giải Nhì", "Giải Ba", "Giải Tư", "Giải Năm", "Giải Sáu", "Giải Bảy"]                # Max 3D+
+TIERS_3DPRO = ["Đặc biệt", "Phụ Đặc biệt", "Giải Nhất", "Giải Nhì", "Giải Ba", "Giải Tư", "Giải Năm", "Giải Sáu"]
+
+
+def prize_535(t, power, r):
+    h, p = len(set(t) & set(r.main)), int(power == r.power)
+    win = {(5, 1): (0, 6_000_000_000), (5, 0): (1, 10_000_000), (4, 1): (2, 5_000_000), (4, 0): (3, 500_000),
+           (3, 1): (4, 100_000), (3, 0): (5, 30_000)}.get((h, p)) or ((6, 10_000) if p and h <= 2 else None)
+    return (TIERS_535[win[0]], win[1]) if win else ("-", 0)
+
+
+def prize_645(t, power, r):
+    win = {6: (0, 12_000_000_000), 5: (1, 10_000_000), 4: (2, 300_000), 3: (3, 30_000)}.get(len(set(t) & set(r.main)))
+    return (TIERS_645[win[0]], win[1]) if win else ("-", 0)
+
+
+def _prize_pair(t, nums, tiers, special, groups, any2, in_db, in_rest):
+    """Trung nhieu hang thi cong don. nums: 20 bo theo thu tu quay (2 Dac biet, 4, 6, 8)."""
+    s, db, rest = set(t), nums[:2], nums[2:]
+    wins = [(name, amt) for name, amt, ok in special if ok(list(t), db)]
+    wins += [(name, amt) for (name, amt), grp in zip(groups, (rest[:4], rest[4:10], rest[10:])) if s <= set(grp)]
+    wins += [any2] if s <= set(nums) else []
+    wins += [in_db] * sum(x in s for x in db) + [in_rest] * sum(x in s for x in rest)
+    wins.sort(key=lambda w: tiers.index(w[0]))
+    return (wins[0][0], sum(a for _, a in wins)) if wins else ("-", 0)
+
+
+def prize_3d(t, power, r):
+    return _prize_pair(t, r.nums, TIERS_3D, [("Đặc biệt", 1_000_000_000, lambda t, db: sorted(t) == sorted(db))],
+                       [("Giải Nhì", 40_000_000), ("Giải Ba", 10_000_000), ("Giải Tư", 5_000_000)],
+                       ("Giải Năm", 1_000_000), ("Giải Sáu", 150_000), ("Giải Bảy", 40_000))
+
+
+def prize_3dpro(t, power, r):
+    return _prize_pair(t, r.nums, TIERS_3DPRO, [("Đặc biệt", 2_000_000_000, lambda t, db: t == db),
+                                                ("Phụ Đặc biệt", 400_000_000, lambda t, db: t == db[::-1])],
+                       [("Giải Nhất", 30_000_000), ("Giải Nhì", 10_000_000), ("Giải Ba", 4_000_000)],
+                       ("Giải Tư", 1_000_000), ("Giải Năm", 100_000), ("Giải Sáu", 40_000))
 
 
 _AJAX = "https://vietlott.vn/ajaxpro/Vietlott.PlugIn.WebParts.{}CompareWebPart,Vietlott.PlugIn.WebParts.ashx"
 GAMES = {
-    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=7, price=10000, prize=prize_535, days=range(7), times=["13:00", "21:00"],
-                     sum=None, auto=None, recent=100, band=0.75, basis="pool", range_min=13, exclude={1}, max_run=3, ld=3, dec=4, temp=100,
+    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=7, prize=prize_535, tiers=TIERS_535, days=range(7), times=["13:00", "21:00"],
+                     sum=None, auto=None, recent=100, band=0.87, basis="pool", range_min=13, exclude=set(), max_run=3, ld=3, dec=4, temp=100,
                      url=_AJAX.format("Game535"), body={"Key": "d0ea794f", "ArrayNumbers": [[""] * 35 for _ in range(5)]}),
-    "mega645": dict(name="Mega 6/45", kind="set", k=6, n=45, power=0, tickets=2, days=[2, 4, 6], times=["18:00"],
+    "mega645": dict(name="Mega 6/45", kind="set", k=6, n=45, power=0, tickets=2, prize=prize_645, tiers=TIERS_645, days=[2, 4, 6], times=["18:00"],
                     sum=None, auto=None, recent=100, band=0.75, basis="pool", range_min=20, exclude=set(), max_run=5, ld=4, dec=5, temp=1.0,
                     url=_AJAX.format("Game645"), body={"Key": "8290fce2", "ArrayNumbers": [[""] * 18 for _ in range(6)]}),
-    "max3d": dict(name="Max 3D", kind="pair", tickets=2, days=[0, 2, 4], times=["18:00"], sum=None, auto=None, recent=100, band=0.75, basis="pool", temp=100,
+    "max3d": dict(name="Max 3D", kind="pair", tickets=2, prize=prize_3d, tiers=TIERS_3D, days=[0, 2, 4], times=["18:00"], sum=None, auto=None, recent=100, band=0.66, basis="pool", temp=100,
                   url=_AJAX.format("GameMax3D"), body={"GameId": "5", "number01": "123", "number02": "321"}),
-    "max3d_pro": dict(name="Max 3D Pro", kind="pair", tickets=2, days=[1, 3, 5], times=["18:00"], sum=None, auto=None, recent=100, band=0.75, basis="pool", temp=100,
+    "max3d_pro": dict(name="Max 3D Pro", kind="pair", tickets=2, prize=prize_3dpro, tiers=TIERS_3DPRO, days=[1, 3, 5], times=["18:00"], sum=None, auto=None, recent=100, band=0.66, basis="pool", temp=100,
                       url=_AJAX.format("GameMax3DPro"), body={"GameId": "7", "number01": "123", "number02": "321"}),
 }
 for _k, _g in GAMES.items():
     _g.setdefault("power", 0)
+    _g.setdefault("price", 10_000)
     _g.setdefault("fit", False)
     _g.setdefault("center", "draws")
     _g.setdefault("horizon", 1)      # so ky ke tiep can chon ve moi lan chay (mac dinh chi ky gan nhat; dat 2 cho 5/35 de chon ca 13h va 21h)
@@ -178,6 +214,166 @@ def crawl_update(key):
     while True:
         body = {"CheckMulti": False if g["kind"] == "set" else 0, "GameDrawId": "",
                 "ORenderInfo": {"SiteAlias": "main.vi", "SiteId": "main.frontend.vi", "SiteLang": "vi"},
+                "PageIndex": page, **g["body"]}
+        try:
+            res = requests.post(f"{g['url']}?_cb={uuid.uuid4().hex}", data=json.dumps(body), headers=headers, timeout=20)
+            if res.status_code != 200:
+                raise RuntimeError(f"HTTP {res.status_code}")
+            rows = parse(res.json().get("value", {}).get("HtmlContent", ""))
+        except Exception as e:
+            NET_ERR.append(key)
+            print(f"  ! {g['name']}: lỗi tải dữ liệu từ vietlott.vn ({type(e).__name__}: {str(e)[:80]})")
+            break
+        if page == 0 and not rows:
+            NET_ERR.append(key)
+            print(f"  ! {g['name']}: vietlott.vn trả về trang không có dữ liệu (có thể bị chặn hoặc đổi giao diện)")
+            break
+        empty = 0 if rows else empty + 1
+        if empty >= 2:
+            break
+        fresh = [r for r in rows if r["id"] not in old]
+        new.update({r["id"]: r for r in rows})
+        known_streak = 0 if fresh else known_streak + 1
+        if old and known_streak >= 2:      # 2 trang lien tiep khong co ky moi -> dung (chi cap nhat)
+            break
+        page += 1
+        time.sleep(0.2)
+    merged = {**old, **new}
+    if len(merged) > len(old):
+        DATA.mkdir(exist_ok=True)
+        with (DATA / f"{key}.jsonl").open("w", encoding="utf-8") as f:
+            for r in sorted(merged.values(), key=lambda r: int(r["id"])):
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    return len(merged) - len(old)
+
+
+def crawl_cmd(keys_, push):
+    """`xoso.py crawl [loai] [--push]`: chi cao du lieu moi (khong phan tich); --push: commit va day data/ len GitHub."""
+    changed = False
+    for k in keys_:
+        n = crawl_update(k)
+        rows = read_jsonl(k)
+        print(f"[{k}] {GAMES[k]['name']}: +{n} kỳ mới" + (f" (mới nhất #{max(int(i) for i in rows):05d})" if rows else ""))
+        changed = changed or n > 0
+    if len(set(NET_ERR)) >= len(keys_):
+        sys.exit("Lỗi: không tải được dữ liệu của loại nào (vietlott.vn chặn kết nối hoặc lỗi mạng).")
+    if push and changed:
+        git = lambda *c: subprocess.run(["git", *c], cwd=ROOT, capture_output=True, text=True)
+        git("pull", "--rebase", "--autostash")
+        git("add", "data")
+        r = git("commit", "-m", "cập nhật dữ liệu kết quả")
+        r = git("push") if r.returncode == 0 else r
+        print("Đã đẩy dữ liệu lên GitHub." if r.returncode == 0 else f"Lỗi git: {(r.stderr or r.stdout).strip()[:300]}")
+    elif push:
+        print("Không có kỳ mới, không cần đẩy lên GitHub.")
+
+
+def load(key):
+    """Doc data/<loai>.jsonl -> DataFrame: id, date, main (bo so chinh / cap Giai DB), nums (moi so ra trong ky), power."""
+    g, rows = GAMES[key], sorted(read_jsonl(key).values(), key=lambda r: int(r["id"]))
+    if g["kind"] == "pair":
+        tiers = [list(r["result"].values()) for r in rows]
+        main = [sorted(int(x) for x in t[0]) for t in tiers]
+        nums, power = [[int(x) for tier in t for x in tier] for t in tiers], [None] * len(rows)
+    else:
+        main = [sorted(r["result"][:g["k"]]) for r in rows]
+        nums, power = main, [r["result"][g["k"]] if g["power"] else None for r in rows]
+    return pd.DataFrame({"id": [int(r["id"]) for r in rows], "date": pd.to_datetime([r["date"] for r in rows]),
+                         "main": main, "nums": nums, "power": power})
+
+
+def occurrence_matrix(df, g):
+    occ = np.zeros((len(df), g["N"]), dtype=np.float32)
+    for i, nums in enumerate(df["nums"]):
+        occ[i, np.array(nums) - g["lo"]] = 1
+    return occ
+
+
+# ---------------------------------------------------------------------------
+# 2. CHAM DIEM TUNG SO (thong ke + RandomForest + XGBoost + LightGBM + Markov + Bayesian)
+# ---------------------------------------------------------------------------
+def _norm(x):
+    return (x - x.min()) / (np.ptp(x) + 1e-9)
+
+
+def _features(occ):
+    """4 dac trung tai ky i (da gom ky i): tan suat toan bo / 30 / 10 ky + so ky chua ra. Hinh (n, N, 4)."""
+    n = len(occ)
+    c = np.vstack([np.zeros((1, occ.shape[1])), occ.cumsum(0)])
+    i = np.arange(1, n + 1)
+    freq = lambda w: (c[i] - c[np.maximum(0, i - w)]) / np.minimum(i, w)[:, None]
+    gap, last = np.zeros(occ.shape), np.full(occ.shape[1], -1)
+    for t in range(n):
+        last[occ[t] == 1] = t
+        gap[t] = (t - last) / n
+    return np.stack([freq(n), freq(30), freq(10), gap], axis=2).astype(np.float32)
+
+
+def _ml(X, occ, factory):
+    lo = max(0, len(occ) - 1 - TRAIN_DRAWS)
+    clf = factory().fit(X[lo:-1].reshape(-1, 4), occ[lo + 1:].ravel())   # 1 model chung cho moi so
+    return _norm(clf.predict_proba(X[-1])[:, 1])
+
+
+def score_numbers(occ):
+    """Diem 0-1 cho tung so (so cang cao = mo hinh cang 'ua'). Tra ve (diem, ten cac thanh phan)."""
+    X, p = _features(occ), float(occ.mean())
+    trans = occ[:-1].T @ occ[1:]
+    trans = trans / np.maximum(trans.sum(1, keepdims=True), 1)
+    comps = {"Thống kê": _norm(0.30 * X[-1, :, 0] + 0.35 * X[-1, :, 1] + 0.15 * X[-1, :, 2] + 0.20 * X[-1, :, 3]),
+             "Markov": _norm(trans[occ[-1] == 1].mean(0)),
+             "Bayesian": _norm((1 + occ.sum(0)) / (1 + (1 / p - 1) + len(occ))),
+             }
+    models = {"RandomForest": RandomForestClassifier and (lambda: RandomForestClassifier(
+                  n_estimators=100, max_depth=6, min_samples_leaf=50, n_jobs=-1, random_state=42)),
+              "XGBoost": XGBClassifier and (lambda: XGBClassifier(n_estimators=100, max_depth=3, verbosity=0, random_state=42)),
+              "LightGBM": LGBMClassifier and (lambda: LGBMClassifier(
+                  n_estimators=100, max_depth=3, min_child_samples=50, verbose=-1, random_state=42))}
+    for name, factory in models.items():
+        if factory:
+            try:
+                comps[name] = _ml(X, occ, factory)
+            except Exception:      # thieu thu vien phu thuoc (vd xgboost can scikit-learn) hoac bi Windows chan -> bo thanh phan nay
+                pass
+    return _norm(sum(comps.values()) / len(comps)), list(comps)
+
+
+# ---------------------------------------------------------------------------
+# 3. BO LOC (vector hoa): ly do loai cua tung to hop -> pool ung vien
+# ---------------------------------------------------------------------------
+_POOL_CACHE = {}
+
+
+def all_combos(g):
+    if g["key"] not in _POOL_CACHE:
+        if g["kind"] == "pair":
+            _POOL_CACHE[g["key"]] = np.stack(np.triu_indices(1000, 1), axis=1).astype(np.int16)
+        else:
+            it = itertools.chain.from_iterable(itertools.combinations(range(1, g["n"] + 1), g["k"]))
+            _POOL_CACHE[g["key"]] = np.fromiter(it, dtype=np.uint8, count=math.comb(g["n"], g["k"]) * g["k"]).reshape(-1, g["k"])
+    return _POOL_CACHE[g["key"]]
+
+
+def _max_group(x, groups):
+    return np.max([(x == v).sum(1) for v in range(groups)], axis=0)
+
+
+def reasons(c, g, with_sum=True):
+    """{ten ly do: mang bool} - to hop bi loai neu BAT KY ly do nao dung. Dung chung cho pool va kiem dinh ky that."""
+    c = c.astype(np.int16)
+    if g["kind"] == "pair":
+        d = np.stack([c // 100, c // 10 % 10, c % 10], axis=2)            # (M, 2, 3) chu so
+        a, b = d[:, 0], d[:, 1]
+        step = np.diff(d, axis=2)
+        tot = d.sum(axis=(1, 2))
+        r = {"số lặp 3 chữ số": ((d[:, :, 0] == d[:, :, 1]) & (d[:, :, 1] == d[:, :, 2])).any(1),
+             "số liền tiếp (123/321)": ((step == 1).all(2) | (step == -1).all(2)).any(1),
+             "hai số đối xứng (123 & 321)": (a[:, ::-1] == b).all(1),
+             "hai số trùng ≥2 vị trí": (a == b).sum(1) >= 2}
+    else:
+        df_ = np.diff(c, axis=1)
+        run = best = np.ones(len(c), dtype=np.int8)
+        for i in range(1, g["k"]iteId": "main.frontend.vi", "SiteLang": "vi"},
                 "PageIndex": page, **g["body"]}
         try:
             res = requests.post(f"{g['url']}?_cb={uuid.uuid4().hex}", data=json.dumps(body), headers=headers, timeout=20)
