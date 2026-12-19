@@ -124,7 +124,7 @@ def prize_3dpro(t, power, r):
 
 _AJAX = "https://vietlott.vn/ajaxpro/Vietlott.PlugIn.WebParts.{}CompareWebPart,Vietlott.PlugIn.WebParts.ashx"
 GAMES = {
-    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=7, prize=prize_535, tiers=TIERS_535, days=range(7), times=["13:00", "21:00"],
+    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=2, prize=prize_535, tiers=TIERS_535, days=range(7), times=["13:00", "21:00"],
                      sum=None, auto=None, recent=100, band=0.87, basis="pool", range_min=13, exclude=set(), max_run=3, ld=3, dec=4, temp=100,
                      url=_AJAX.format("Game535"), body={"Key": "d0ea794f", "ArrayNumbers": [[""] * 35 for _ in range(5)]}),
     "mega645": dict(name="Mega 6/45", kind="set", k=6, n=45, power=0, tickets=2, prize=prize_645, tiers=TIERS_645, days=[2, 4, 6], times=["18:00"],
@@ -653,10 +653,10 @@ def validate_filter(df, g, frac):
 # ---------------------------------------------------------------------------
 # 6. LICH SU VE + DOI CHIEU KET QUA THAT
 # ---------------------------------------------------------------------------
-HIST_COLS = ["Chạy lúc (giờ VN)", "Kỳ mục tiêu", "Giờ quay", "Hạng", "Vé", "Điểm", "Kết quả kỳ", "Kết quả", "Kỳ thật lọt bộ lọc?", "Nguyên nhân không lọt bộ lọc"]
+HIST_COLS = ["Chạy lúc (giờ VN)", "Kỳ mục tiêu", "Giờ quay", "Hạng", "Vé", "Điểm", "Kết quả kỳ", "Tổng kết quả", "Kết quả", "Kỳ thật lọt bộ lọc?", "Nguyên nhân không lọt bộ lọc"]
 
 
-PROFIT_COLS = ["Mua?", "Giải trúng", "Tiền thưởng (đ)", "Điều chỉnh thưởng (đ)", "Lãi/lỗ vé (đ)"]
+PROFIT_COLS = ["Giải trúng", "Tiền thưởng (đ)", "Điều chỉnh thưởng (đ)", "Lãi/lỗ vé (đ)"]
 NUM_COLS = ["Tiền thưởng (đ)", "Điều chỉnh thưởng (đ)", "Lãi/lỗ vé (đ)"]
 
 
@@ -681,6 +681,7 @@ def settle(hist, df, g, passmap, whymap, labels):
         if row["Giờ quay"] in ("", "nan", "None"):
             hist.at[i, "Giờ quay"] = labels.get(int(r.id), "")
         hist.at[i, "Kết quả kỳ"] = ("ĐB " if g["kind"] == "pair" else "") + fmt_ticket(r.main, g, r.power if g["power"] else None)
+        hist.at[i, "Tổng kết quả"] = str(int(combo_sums(np.array([sorted(r.main)]), g)[0]))
         hist.at[i, "Kỳ thật lọt bộ lọc?"] = "Có" if passmap[int(r.id)] else "Không"
         hist.at[i, "Nguyên nhân không lọt bộ lọc"] = "-" if passmap[int(r.id)] else whymap[int(r.id)]
         if row["Vé"] == "-":              # ky khong co ve: chi cap nhat ket qua + loc
@@ -696,16 +697,16 @@ def settle(hist, df, g, passmap, whymap, labels):
             text = f"Trúng {hits}/{g['k']} số" + (f", {'đúng' if power == r.power else 'sai'} số đặc biệt" if g["power"] else "")
         if row["Kết quả"] in ("", "nan", "None"):
             hist.at[i, "Kết quả"] = text
-        # lai/lo tung ve: thuong (tu dong + dieu chinh tay) - gia ve; ve danh dau Mua?=Khong thi bo qua
+        # lai/lo tung ve: thuong (tu dong + dieu chinh tay) - gia ve
         tier, amt = g["prize"](nums, power, r)
         hist.at[i, "Giải trúng"], hist.at[i, "Tiền thưởng (đ)"] = tier, str(amt)
-        hist.at[i, "Lãi/lỗ vé (đ)"] = str(0 if row["Mua?"] == "Không" else int(amt + _num(row["Điều chỉnh thưởng (đ)"]) - g["price"]))
+        hist.at[i, "Lãi/lỗ vé (đ)"] = str(int(amt + _num(row["Điều chỉnh thưởng (đ)"]) - g["price"]))
     return hist
 
 
 def pnl_tables(hist, g, dts):
-    """Sheet 'Lai lo': tong ket toan bo + 30 ngay gan nhat + bang theo ngay (chi tinh ve da co ket qua va Mua? != Khong)."""
-    t = hist[(hist["Vé"] != "-") & (hist["Mua?"] != "Không")].copy()
+    """Sheet 'Lai lo': tong ket toan bo + 30 ngay gan nhat + bang theo ngay (chi tinh ve da co ket qua)."""
+    t = hist[hist["Vé"] != "-"].copy()
     t["id"] = t["Kỳ mục tiêu"].astype(int)
     done = t[t["Giải trúng"] != ""].copy()
     for c in NUM_COLS:
@@ -972,7 +973,7 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync
     rand_power = lambda: (int(rng.choice(np.arange(1, g["power"] + 1), p=pw_ / pw_.sum())) if pw_ is not None
                           else int(rng.integers(1, g["power"] + 1))) if g["power"] else None
     cols = hist_cols(g)
-    extra = ["Có", "", "", "", ""]
+    extra = ["", "", "", ""]
     hist0 = read_history(key, cols)
     have = set(hist0["Kỳ mục tiêu"]) if (only_if_new or sync) else set()          # che do tu dong: moi ky chi chon ve 1 lan
     dts = draw_dts(df, g)
@@ -982,7 +983,7 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync
     tg = [int(x) for x in hist0["Kỳ mục tiêu"] if str(x).isdigit()]
     known = [int(i) for i in df.id if (int(i) > max(tg) if tg else int(i) == int(last.id))][-30:]     # cac ky da quay ma chua co ve: chi cap nhat ket qua
     stamp = f"{now:%Y-%m-%d %H:%M:%S}"
-    new_rows += [[stamp, str(i), labels[i], "-", "-", "-", "", "", "", ""] + [""] * len(extra) for i in known]
+    new_rows += [[stamp, str(i), labels[i], "-", "-", "-", "", "", "", "", ""] + [""] * len(extra) for i in known]
     for tgt, dt in targets:
         if str(tgt) in have:
             continue
@@ -994,7 +995,7 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync
             tot_t = int(combo_sums(np.array([sorted(t_)]), g)[0])
             pnote[(tgt, ln)] = f"tổng {tot_t} ({'thấp' if tot_t <= cut else 'cao'})" + (
                 f"; xác suất ước lượng 1/{1 / pr[0]:,.0f} ({pr[1]:.2f} lần mức trung bình; chỉ giải lớn nhất)" if pr else "")
-            new_rows.append([stamp, str(tgt), _fmt_dt(dt), str(i), ln, f"{w_:.3f}" if mode == "diem" else "-", "", "", "", ""] + extra)
+            new_rows.append([stamp, str(tgt), _fmt_dt(dt), str(i), ln, f"{w_:.3f}" if mode == "diem" else "-", "", "", "", "", ""] + extra)
 
     # lich su ve: them ve moi, doi chieu ve cu voi ket qua that + nguyen nhan ky that khong lot bo loc
     hist = pd.concat([hist0, pd.DataFrame(new_rows, columns=cols)], ignore_index=True)
