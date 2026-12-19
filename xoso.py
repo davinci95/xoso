@@ -653,7 +653,7 @@ def validate_filter(df, g, frac):
 # ---------------------------------------------------------------------------
 # 6. LICH SU VE + DOI CHIEU KET QUA THAT
 # ---------------------------------------------------------------------------
-HIST_COLS = ["Chạy lúc (giờ VN)", "Kỳ mục tiêu", "Giờ quay", "Hạng", "Vé", "Điểm", "Kết quả kỳ", "Tổng kết quả", "Kết quả", "Kỳ thật lọt bộ lọc?", "Nguyên nhân không lọt bộ lọc"]
+HIST_COLS = ["Kỳ mục tiêu", "Vé", "Kết quả kỳ", "Tổng kết quả", "Kết quả", "Kỳ thật lọt bộ lọc?", "Nguyên nhân không lọt bộ lọc"]
 
 
 PROFIT_COLS = ["Giải trúng", "Tiền thưởng (đ)", "Điều chỉnh thưởng (đ)", "Lãi/lỗ vé (đ)"]
@@ -671,15 +671,13 @@ def _num(x):
         return 0.0
 
 
-def settle(hist, df, g, passmap, whymap, labels):
+def settle(hist, df, g, passmap, whymap):
     """Dien 'Kết quả' va 'Kỳ thật lọt bộ lọc?' cho cac ve ma ky muc tieu da co ket qua that."""
     by_id = {int(r.id): r for r in df.itertuples()}
     for i, row in hist.iterrows():
         r = by_id.get(int(row["Kỳ mục tiêu"]))
         if r is None:
             continue
-        if row["Giờ quay"] in ("", "nan", "None"):
-            hist.at[i, "Giờ quay"] = labels.get(int(r.id), "")
         hist.at[i, "Kết quả kỳ"] = ("ĐB " if g["kind"] == "pair" else "") + fmt_ticket(r.main, g, r.power if g["power"] else None)
         hist.at[i, "Tổng kết quả"] = str(int(combo_sums(np.array([sorted(r.main)]), g)[0]))
         hist.at[i, "Kỳ thật lọt bộ lọc?"] = "Có" if passmap[int(r.id)] else "Không"
@@ -982,8 +980,7 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync
     new_rows, pnote, taken = [], {}, np.array([], dtype=np.int64)
     tg = [int(x) for x in hist0["Kỳ mục tiêu"] if str(x).isdigit()]
     known = [int(i) for i in df.id if (int(i) > max(tg) if tg else int(i) == int(last.id))][-30:]     # cac ky da quay ma chua co ve: chi cap nhat ket qua
-    stamp = f"{now:%Y-%m-%d %H:%M:%S}"
-    new_rows += [[stamp, str(i), labels[i], "-", "-", "-", "", "", "", "", ""] + [""] * len(extra) for i in known]
+    new_rows += [[str(i), "-", "", "", "", "", ""] + [""] * len(extra) for i in known]
     for tgt, dt in targets:
         if str(tgt) in have:
             continue
@@ -995,13 +992,12 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync
             tot_t = int(combo_sums(np.array([sorted(t_)]), g)[0])
             pnote[(tgt, ln)] = f"tổng {tot_t} ({'thấp' if tot_t <= cut else 'cao'})" + (
                 f"; xác suất ước lượng 1/{1 / pr[0]:,.0f} ({pr[1]:.2f} lần mức trung bình; chỉ giải lớn nhất)" if pr else "")
-            new_rows.append([stamp, str(tgt), _fmt_dt(dt), str(i), ln, f"{w_:.3f}" if mode == "diem" else "-", "", "", "", "", ""] + extra)
+            new_rows.append([str(tgt), ln, "", "", "", "", ""] + extra)
 
     # lich su ve: them ve moi, doi chieu ve cu voi ket qua that + nguyen nhan ky that khong lot bo loc
     hist = pd.concat([hist0, pd.DataFrame(new_rows, columns=cols)], ignore_index=True)
-    hist = settle(hist, df, g, dict(zip(df.id, ok_full)), dict(zip(df.id, why_full)), labels)
-    hist = hist.assign(_t=pd.to_numeric(hist["Kỳ mục tiêu"]), _r=pd.to_numeric(hist["Hạng"], errors="coerce").fillna(0)).sort_values(
-        ["_t", "Chạy lúc (giờ VN)", "_r"], kind="stable").drop(columns=["_t", "_r"])
+    hist = settle(hist, df, g, dict(zip(df.id, ok_full)), dict(zip(df.id, why_full)))
+    hist = hist.assign(_t=pd.to_numeric(hist["Kỳ mục tiêu"])).sort_values("_t", kind="stable").drop(columns="_t")
 
     used_tests = btab[btab.iloc[:, -1].str.startswith("CÓ")]["Phép thử"].tolist()
     how = {"co_so": ("dựa trên kiểm định thống kê: ưu tiên các bộ có xác suất ước lượng cao theo " + "; ".join(used_tests))
@@ -1036,9 +1032,9 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync
         sub = hist[hist["Kỳ mục tiêu"] == str(tgt)]
         if sub.empty:
             continue
-        sub = sub[sub["Chạy lúc (giờ VN)"] == sub["Chạy lúc (giờ VN)"].max()]
+        sub = sub.tail(n_final)                      # vé của lần chạy gần nhất
         rows_f.append(["DỰ ĐOÁN", f"kỳ #{tgt:05d}", "", "", _fmt_dt(dt) + (" - ĐÃ QUÁ GIỜ QUAY: dữ liệu có thể chưa cập nhật" if dt < now else "")])
-        rows_f += [[f"Vé {r_['Hạng']}", r_["Vé"], "", "", pnote.get((tgt, r_["Vé"]), "")] for _, r_ in sub.iterrows()]
+        rows_f += [[f"Vé {j}", r_["Vé"], "", "", pnote.get((tgt, r_["Vé"]), "")] for j, (_, r_) in enumerate(sub.iterrows(), 1)]
     rows_f += [["Cách chọn vé", how, "", "", ""]]
     if bt:
         rows_f += [["Backtest", f"{bt['mean']:.4f} bộ trúng/kỳ", "", "", f"{bt['n_test']} kỳ, ngẫu nhiên {bt['random']:.4f}, p = {bt['p']:.3f}"]]
@@ -1050,8 +1046,8 @@ def run_game(key, n_tickets=None, crawl=True, only_if_new=False, over=None, sync
     path = write_report(key, tabs)
     byt = {}
     for r_ in new_rows:
-        if r_[4] != "-":
-            byt.setdefault(int(r_[1]), []).append(r_[4])
+        if r_[1] != "-":
+            byt.setdefault(int(r_[0]), []).append(r_[1])
     for i in known:
         print(f"[{key}] kỳ #{i:05d} ({labels[i]}): " + ("LỌT bộ lọc" if ok_full[df.index[df.id == i][0]] else "NGOÀI bộ lọc - " + why_full[df.index[df.id == i][0]]))
     print(f"[{key}] {g['name']}: kỳ #{int(last.id):05d} → " + (" ‖ ".join(f"vé kỳ #{t:05d}: " + " | ".join(v) for t, v in byt.items()) or "đã có vé cho các kỳ tới") + f"  ({path.name})")
