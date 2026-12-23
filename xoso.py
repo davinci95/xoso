@@ -130,9 +130,9 @@ GAMES = {
     "mega645": dict(name="Mega 6/45", kind="set", k=6, n=45, power=0, tickets=2, prize=prize_645, tiers=TIERS_645, days=[2, 4, 6], times=["18:00"],
                     sum=None, auto=None, recent=100, band=0.75, basis="pool", range_min=20, exclude=set(), max_run=5, ld=4, dec=5, temp=1.0,
                     url=_AJAX.format("Game645"), body={"Key": "8290fce2", "ArrayNumbers": [[""] * 18 for _ in range(6)]}),
-    "max3d": dict(name="Max 3D", kind="pair", tickets=2, prize=prize_3d, tiers=TIERS_3D, days=[0, 2, 4], times=["18:00"], sum=None, auto=None, recent=100, band=0.66, basis="pool", temp=100,
+    "max3d": dict(name="Max 3D", kind="pair", tickets=2, prize=prize_3d, tiers=TIERS_3D, days=[0, 2, 4], times=["18:00"], sum=24, auto=None, recent=100, band=0.66, basis="pool", temp=100,
                   url=_AJAX.format("GameMax3D"), body={"GameId": "5", "number01": "123", "number02": "321"}),
-    "max3d_pro": dict(name="Max 3D Pro", kind="pair", tickets=2, prize=prize_3dpro, tiers=TIERS_3DPRO, days=[1, 3, 5], times=["18:00"], sum=None, auto=None, recent=100, band=0.66, basis="pool", temp=100,
+    "max3d_pro": dict(name="Max 3D Pro", kind="pair", tickets=2, prize=prize_3dpro, tiers=TIERS_3DPRO, days=[1, 3, 5], times=["18:00"], sum=24, auto=None, recent=100, band=0.66, basis="pool", temp=100,
                       url=_AJAX.format("GameMax3DPro"), body={"GameId": "7", "number01": "123", "number02": "321"}),
 }
 for _k, _g in GAMES.items():
