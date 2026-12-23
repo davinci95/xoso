@@ -124,7 +124,7 @@ def prize_3dpro(t, power, r):
 
 _AJAX = "https://vietlott.vn/ajaxpro/Vietlott.PlugIn.WebParts.{}CompareWebPart,Vietlott.PlugIn.WebParts.ashx"
 GAMES = {
-    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=11, prize=prize_535, tiers=TIERS_535, days=range(7), times=["13:00", "21:00"],
+    "power535": dict(name="Lotto 5/35", kind="set", k=5, n=35, power=12, tickets=2, prize=prize_535, tiers=TIERS_535, days=range(7), times=["13:00", "21:00"],
                      sum=None, auto=None, recent=100, band=0.87, basis="pool", range_min=13, exclude=set(), max_run=3, ld=3, dec=4, temp=100,
                      url=_AJAX.format("Game535"), body={"Key": "d0ea794f", "ArrayNumbers": [[""] * 35 for _ in range(5)]}),
     "mega645": dict(name="Mega 6/45", kind="set", k=6, n=45, power=0, tickets=2, prize=prize_645, tiers=TIERS_645, days=[2, 4, 6], times=["18:00"],
